@@ -191,6 +191,7 @@ class Autopilot:
 
     def stop(self):
         self.s.resume_auto = None      # asked by the user: no restart after a reconnection
+        self.s.resume_farm = None
         self._stop.set()
 
     def say(self, level, msg):
@@ -2068,6 +2069,7 @@ class Autopilot:
         self.farm = {"kind": kind, "id": ident, "name": route["name"], "limit": limit, "max_group": max_group, "done": 0, "unit": "combats" if kind == "monster" else "unités",
                      "maps": route["maps"], "known": route["known"], "map": self.s.map_id, "state": "running", "msg": "", "t0": time.time(), "visited": 0, "bank": bool(bank), "trips": 0}
         self.quest_id = None; self.kinds = set(); self.llm = False; self.s.resume_auto = None
+        self.s.resume_farm = {"kind": kind, "ident": ident, "limit": limit, "max_group": max_group, "zone": zone, "bank": bool(bank)}      # the supervisor restarts it after a crash
         self.on = True; self.goal = f"farm : {route['name']}"; self._stop = threading.Event(); self._deaths0 = getattr(self.s, "deaths", 0)
         self._thread = threading.Thread(target=self._farm_run, daemon=True); self._thread.start()
         return None
@@ -2076,11 +2078,17 @@ class Autopilot:
         f = self.farm; self.say("info", f"farm démarré : {f['name']} ({'monstre' if f['kind'] == 'monster' else 'ressource'}), {len(f['maps'])} carte(s) sur le trajet")
         try:
             (self._farm_monster if f["kind"] == "monster" else self._farm_resource)(f)
-            if f["state"] == "running": f["state"] = "stopped" if self._stop.is_set() else "done"
+            if f["state"] == "running" and not self._stop.is_set() and self.s.status != "connected":      # the connection dropped: the supervisor restarts the farm
+                f["state"] = "interrupted"; f["msg"] = "connexion perdue : reprise après la reconnexion"
+                if self.s.resume_farm and f["limit"]: self.s.resume_farm["limit"] = max(1, f["limit"] - f["done"])      # what is left to do
+            elif f["state"] == "running": f["state"] = "stopped" if self._stop.is_set() else "done"
         except Exception as e:
-            f["state"] = "error"; f["msg"] = f"{type(e).__name__}: {e}"; self.say("error", f"farm interrompu : {f['msg']}")
+            lost = self.s.status != "connected" and not self._stop.is_set()      # an error caused by a dropped connection is not a failure of the farm
+            f["state"] = "interrupted" if lost else "error"; f["msg"] = f"{type(e).__name__}: {e}"; self.say("warn" if lost else "error", f"farm interrompu : {f['msg']}")
+            if lost and self.s.resume_farm and f["limit"]: self.s.resume_farm["limit"] = max(1, f["limit"] - f["done"])
         finally:
             f["t1"] = time.time(); self.on = False; self.goal = None
+            if f["state"] != "interrupted": self.s.resume_farm = None      # finished, stopped or failed: no restart
             self.say("info", f"farm terminé ({f['state']}) : {f['done']} {f['unit']}" + (f" — {f['msg']}" if f["msg"] else ""))
 
     def _farm_pods_full(self):

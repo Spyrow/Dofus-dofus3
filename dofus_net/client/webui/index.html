@@ -421,7 +421,7 @@ function pollFarm(a){
     let d;try{d=await api(`/api/accounts/${a.id}/farm`)}catch{return}
     const f=d.farm;if(!f){el.textContent="Aucun farm lancé.";return}
     const info=(m=>m?`${m.zone||""} [${m.x}, ${m.y}]`:"")(f.maps.find(m=>m.id===f.map));
-    const st={running:"en cours",done:"terminé",stopped:"arrêté",error:"erreur"}[f.state]||f.state;
+    const st={running:"en cours",done:"terminé",stopped:"arrêté",error:"erreur",interrupted:"interrompu (reprise auto)"}[f.state]||f.state;
     const mins=Math.max(1,Math.round(((f.t1||Date.now()/1000)-f.t0)/60));
     el.innerHTML=`<b style="color:${f.state==="error"?"var(--bad)":"var(--fg)"}">${esc(f.name)} : ${st}</b> — ${f.done}${f.limit?" / "+f.limit:""} ${esc(f.unit)} en ${mins} min${f.state==="running"&&info?` · position : ${esc(info)}`:""}${f.msg?` · ${esc(f.msg)}`:""}${d.busy?` · <span class="msg">${esc(d.busy)}</span>`:""}`;
     if(f.state!=="running")clearInterval(farmTimer);

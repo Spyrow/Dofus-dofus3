@@ -56,7 +56,7 @@ class Session:
         self._bank_open, self._bank_gone, self._bank_closed = threading.Event(), threading.Event(), threading.Event(); self._dialog_event = threading.Event(); self.recent = collections.deque(maxlen=200)   # (time, message type) of everything received
         self._act = threading.Lock(); self.busy = None; self._moved = threading.Event(); self._mapchanged = threading.Event()
         self._stop = threading.Event(); self._thread = None; self._lock = threading.RLock()
-        self.keep_alive = False; self.resume_auto = None; self._supervisor = None   # supervisor: reconnects after a crash; resume_auto: autopilot arguments to restart with
+        self.keep_alive = False; self.resume_auto = None; self.resume_farm = None; self._supervisor = None   # supervisor: reconnects after a crash; resume_auto: autopilot arguments to restart with
         self.equipped = set()   # item ids worn (login inventory, then iqn)
         self._equip_evt = threading.Event(); self._equip_want = None; self.achievements = {}; self.achievements_account = {}; self.claimed_all = set(); self._claimed = []; self._claimed_evt = threading.Event()
         self.arrival_cell = None   # first cell on the current map: the door we came through is next to it
@@ -1419,6 +1419,11 @@ class Session:
                 kinds, llm, quest_id = self.resume_auto
                 if self.auto.start(kinds, llm, quest_id): self.log("info", "Autopilote relancé après la reconnexion")
                 else: self.log("warn", "Autopilote : impossible de le relancer après la reconnexion")
+            elif self.resume_farm and not self.auto.on:      # a farm (Trajet tab) was running when the connection dropped: walk the route again
+                r = dict(self.resume_farm)
+                err = self.auto.start_farm(r["kind"], r["ident"], r["limit"], r["max_group"], r["zone"], r["bank"])
+                if err is None: self.log("info", "Farm relancé après la reconnexion")
+                else: self.log("warn", f"Farm : impossible de le relancer après la reconnexion ({err})")
 
     def reconnect(self, timeout=90):
         """Drop the game connection and open a new one (the server then tells us the real position). Does NOT stop the autopilot.
