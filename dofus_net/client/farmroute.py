@@ -55,12 +55,22 @@ def _ap():
     return autopilot
 
 
+def _census():
+    """{skill id: {map ids}} where a resource element was seen: the census of every visited map (map_resources.json {map: [skills]}, written by the session)
+    plus the maps the harvesting searches remembered (resource_maps.json {skill: [maps]})."""
+    out = {}
+    for mid, skills in knowledge.load("map_resources.json", {}).items():
+        for sk in skills: out.setdefault(int(sk), set()).add(int(mid))
+    for sk, maps in knowledge.load("resource_maps.json", {}).items(): out.setdefault(int(sk), set()).update(int(m) for m in maps)
+    return out
+
+
 def _seen(kind, ident):
     """Maps where the target was seen: resources from the census of the bot, monsters from the fights that solved quest objectives."""
     out = set()
     if kind == "resource":
-        census = knowledge.load("resource_maps.json", {})
-        for skill in gamejobs.resource_skills(ident): out |= {int(m) for m in census.get(str(skill), [])}
+        census = _census()
+        for skill in gamejobs.resource_skills(ident): out |= census.get(skill, set())
     else:
         book = knowledge.load("questbook.json", {}).get("solved", {})
         for s in book.values():
@@ -153,11 +163,11 @@ def nearest_bank(map_id):
 
 def catalog():
     """For the Trajet tab: {"jobs": [{id, name, resources: [{item, name, level, maps}]}], "monsters": [{id, name, level: [low, high], zones: [names]}]}"""
-    census = knowledge.load("resource_maps.json", {}); jobs = {}
+    census = _census(); jobs = {}
     for sid, sk in gamejobs.skills().items():
         item = sk.get("item")
         if item is None or item < 0 or not sk.get("job"): continue
-        jobs.setdefault(sk["job"], {})[item] = jobs.get(sk["job"], {}).get(item, set()) | {int(m) for m in census.get(str(sid), [])}
+        jobs.setdefault(sk["job"], {})[item] = jobs.get(sk["job"], {}).get(item, set()) | census.get(sid, set())
     out_jobs = []
     for job, items in jobs.items():
         res = [{"item": i, "name": gamejobs.item_name(i) or str(i), "level": (gamedata.get("items", i) or {}).get("level") or 0, "maps": len(maps)} for i, maps in items.items()]
