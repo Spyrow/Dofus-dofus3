@@ -19,7 +19,8 @@ L'enveloppe client est maintenant `{2: {1: id requête, 2: Any}}` (champ 4 en 3.
 - Combat (captures `combat_3.8.2.5.pcapng`) : attaque `hpx{1: groupe}` -> `kpw{1:1}`, `jrx` (carte de combat) -> `ikb` + `kpx` -> `kdg` -> prêt `kct{1:1}` ; mon tour `jza{7: acteur}` puis `jzw` ;
   sort `jtw{2: case, 3: sort}`, fin de tour `kax`, acquittements `jxx{1:1, 2: séquence}` et `jyg{1:1}` ; actions `jwy{38: action, 9: source}` (dégâts `1`, mort 103 `6`, glissade 5 `12`) ; fin `jyd`.
 - Reprise en combat (`reprise_3.8.2.5.pcapng`) : pas de `mkm` (le client envoie `kxf` seul), `kyd` -> `kxa` -> `ktp`, `kyn`, `kwx` -> fin de chargement `lwj` -> requêtes « monde chargé » + `lto` -> `ikb` + `kpx` ; sorts dans `jzj`.
-- Pas encore porté : soins reçus en combat (action 108), défis, récolte, métiers, banque, hôtel de vente, inventaire, répartition des points, succès, création de personnage.
+- Inventaire : `iuf{1: [{1: position, 2: {2: [{2: valeur, 8: effet}], 4: uid, 5: quantité, 6: objet}}], 3: kamas}` (liste complète ; position 63 = non porté, absente = 0) ; objet ajouté `iuu{1: même entrée}` ; quantité d'une pile `iuv{2: {1: quantité, 2: uid}}` ; pods `iuz{1: charge, 2: maximum}` ; kamas `iup{1}`. Retrait d'une pile entière et équipement d'un objet : messages pas encore identifiés.
+- Pas encore porté : soins reçus en combat (action 108), défis, récolte, métiers, banque, hôtel de vente, répartition des points, succès, création de personnage.
 
 ## Connexion (implémentée dans `client/login.py`)
 1. Serveur de connexion `dofus2-co-production:5555`, protobuf nu : jeton de jeu + hash Shield (sha256 majuscules) + version -> compte ;

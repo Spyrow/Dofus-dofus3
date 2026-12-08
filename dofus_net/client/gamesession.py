@@ -18,7 +18,7 @@ FISH_START_WAIT, FISH_END_WAIT = 12, 45      # seconds to wait for a fishing spo
 QUEST_MSGS = {login.ICA, login.ICJ, login.ICB, login.IBG, login.ILX, login.ILF, login.KIS}
 FIGHT_MSGS = {login.JUO, login.JWJ, login.JVJ, login.JTE, login.JUG, login.JQH, login.JSY, login.JTK, login.JSQ, login.JXI, login.JWP}   # JWP was missing: the fight engine never saw the end of a fight
 BANK_MSGS = {"jyf", "iru", "isg", "kbr"}      # bank window opened / stacks left the bag / a stack came back / window closed (see GAME_PROTOCOL.md, Banque)
-JOB_MSGS = gamejobs.MESSAGES | {gamestate.IRL, gamestate.IQX} | BANK_MSGS   # harvest / craft / inventory / job experience (see gamejobs.py)
+JOB_MSGS = gamejobs.MESSAGES | gamestate.INVENTORY | BANK_MSGS   # harvest / craft / inventory / job experience (see gamejobs.py)
 KEEP = {login.JNJ, login.JNS, login.JNZ, login.JXI, login.JWP} | QUEST_MSGS | FIGHT_MSGS | JOB_MSGS | {login.LOF, login.JVL, gamestate.KSC, gamestate.KRG, gamestate.IRL, gamestate.IQX, gamestate.IPE, gamestate.ISM, gamestate.JOW}
 RECONNECT_PAUSES = (3, 15, 30, 60, 120, 180, 240, 300, 420, 600)
 MAX_SUPERVISED_FAILURES = 8     # failed automatic reconnections (each one already waits through RECONNECT_PAUSES) before giving up
@@ -62,7 +62,7 @@ class Session:
         self.arrival_cell = None   # first cell on the current map: the door we came through is next to it
         self.arrival_inside = False   # True when we came in through a door / trigger cell (not across a border): only then is the arrival cell next to a door
         self._last = {}            # what the client last sent: {"jok": (time, map, last cell), "itz": (time, map, skill, element, stand), "joc": time, "hms": time}
-        self.inv = {}; self.inv_fx = {}; self.jobxp = {}; self.unavailable = {}   # stack uid -> [item id, quantity]; job id -> {xp, floor, next}; element id -> time until which it gives nothing
+        self.inv = {}; self.inv_fx = {}; self.pods = None; self.jobxp = {}; self.unavailable = {}   # stack uid -> [item id, quantity]; job id -> {xp, floor, next}; element id -> time until which it gives nothing
         self._harvest_started, self._harvest_end = threading.Event(), threading.Event()
         self._craft_open, self._table_event, self._crafted_event, self._craft_closed = (threading.Event() for _ in range(4)); self._craft_skill = None
 
@@ -100,7 +100,8 @@ class Session:
             est = raw if self.in_fight else min(hp_max, raw + int((now - self._hp_obs[1]) / autopilot.REGEN_SECONDS))
         load = sum(q * ((gamedata.get("items", g) or {}).get("weight") or 0) for g, q in self.inv.values())
         return {"level": self.level, "hp": est if raw is not None else None, "hp_max": hp_max,
-                "pods": load if self.inv else None, "pods_max": self.stats.get(40)}
+                "pods": self.pods[0] if self.pods else load if self.inv else None,
+                "pods_max": self.pods[1] if self.pods else self.stats.get(40)}
 
     def view(self, since=0):
         with self._lock:
@@ -313,16 +314,15 @@ class Session:
         with self._lock: return sum(q for g, q in self.inv.values() if g == item_id)
 
     def _on_job_message(self, t, body):
-        if t == gamestate.IRL:     # the login inventory carries the equipment; the lists sent when a workshop opens do not
+        if t == gamestate.IRL:     # the whole inventory (login, and again when some interfaces open)
             items = gamestate.inventory_items(body)
-            if any(it["position"] not in (None, gamestate.NOT_EQUIPPED) for it in items):
-                with self._lock:
-                    self.inv = {it["uid"]: [it["gid"], it["qty"]] for it in items if it["uid"] is not None}
-                    self.inv_fx = {it["uid"]: it["effects"] for it in items if it["uid"] is not None}
-                    self.equipped = {it["gid"] for it in items if it["position"] not in (None, gamestate.NOT_EQUIPPED)}
+            with self._lock:
+                self.inv = {it["uid"]: [it["gid"], it["qty"]] for it in items if it["uid"] is not None}
+                self.inv_fx = {it["uid"]: it["effects"] for it in items if it["uid"] is not None}
+                self.equipped = {it["gid"] for it in items if it["position"] != gamestate.NOT_EQUIPPED}
         elif t == gamestate.IQX:
             with self._lock:
-                for it in gamestate.inventory_items(body, True):
+                for it in gamestate.inventory_items(body):
                     if it["uid"] is not None: self.inv[it["uid"]] = [it["gid"], it["qty"]]; self.inv_fx[it["uid"]] = it["effects"]
         elif t == "jyf": self._bank_open.set()
         elif t == "kbr": self._bank_closed.set()
@@ -338,8 +338,11 @@ class Session:
                 uid, gid, qty = gamejobs._int(it, 5), gamejobs._int(it, 4), gamejobs._int(it, 3)
                 if uid is not None and gid is not None:
                     with self._lock: self.inv[uid] = [gid, qty if qty is not None else 1]
+        elif t == gamestate.IUZ:
+            with self._lock: self.pods = gamestate.pods(body)
+        elif t == gamestate.IUP: pass      # kamas: only the snapshot shows them
         elif t == gamejobs.IRX:
-            sq = gamejobs.stack_quantity(body)
+            sq = gamestate.stack_quantity(body)
             with self._lock:
                 if sq and sq[0] in self.inv: self.inv[sq[0]][1] = sq[1]
         elif t == gamejobs.KCO:
@@ -1472,17 +1475,18 @@ class Session:
 
             def on_message(t, body):
                 self.recent.append((time.time(), t, body)); self.trace("S", t, body)
-                if not login.GAME_ACTIONS_PORTED and t not in login.HANDLED | {gamestate.KSC, gamestate.KRG, gamestate.JOW, gamestate.ISM}: return      # the other handlers read 3.7 layouts
+                if not login.GAME_ACTIONS_PORTED and t not in login.HANDLED | {gamestate.KSC, gamestate.KRG, gamestate.JOW, gamestate.ISM} | gamestate.INVENTORY: return      # the other handlers read 3.7 layouts
                 if t not in KEEP:
                     if self.fight.chal.listening(): self.fight.on_challenge_message(t, body)      # a message the bot does not know, around a map load: a challenge announcement?
                     return
                 self._on_map_message(t, body)
                 if t in (login.JNJ, login.JNS, login.JNZ, login.JXI, login.JWP) or t in QUEST_MSGS or t in FIGHT_MSGS or t == login.LOF: return
-                if t in gamejobs.MESSAGES:
+                if t in gamejobs.MESSAGES and t != gamejobs.IRX:
                     if t != gamejobs.IPZ: return
                     job = (gamejobs.job_xp(body) or {}).get("job")
                     state["msgs"] = [m for m in state["msgs"] if not (m[0] == gamejobs.IPZ and (gamejobs.job_xp(m[1]) or {}).get("job") == job)]   # the latest per job wins
-                if t == gamestate.KRG: state["msgs"] = [m for m in state["msgs"] if m[0] != gamestate.KRG]   # the latest wins
+                if t in (gamestate.KRG, gamestate.IUZ, gamestate.IUP): state["msgs"] = [m for m in state["msgs"] if m[0] != t]   # the latest wins
+                if t == gamestate.IRL: state["msgs"] = [m for m in state["msgs"] if m[0] not in gamestate.INVENTORY]      # the whole list replaces what came before
                 state["msgs"].append((t, body)); state["dirty"] = True
                 if t == gamestate.KSC:
                     _cid, name = gamestate.selection(body)

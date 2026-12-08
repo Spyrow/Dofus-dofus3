@@ -14,7 +14,7 @@ import json, os, re, threading, unicodedata
 import gamedata, knowledge, store
 from wire import parse
 
-IPZ, ISZ, ITT, ITW, ITX, ITV, JYZ, KCH, KCO, KBR, IRX = "ipz", "isz", "itt", "itw", "itx", "itv", "jyz", "kch", "kco", "kbr", "irx"
+IPZ, ISZ, ITT, ITW, ITX, ITV, JYZ, KCH, KCO, KBR, IRX = "ipz", "isz", "itt", "itw", "itx", "itv", "jyz", "kch", "kco", "kbr", "iuv"
 KAR, KBA, KIQ = "kar", "kba", "kiq"
 ITO, IQN = "ito", "iqn"   # equip / move an item {1: 1, 2: item uid, 3: position} (1 = weapon slot, 63 = not worn) / the server confirms {1: uid, 3: position}
 MESSAGES = {IPZ, ISZ, ITT, ITW, ITV, JYZ, KCH, KCO, KBR, IRX, IQN, "mdj", "mdp"}
@@ -176,13 +176,6 @@ def job_xp(body):
     job = _int(e, 5)
     if job is None: return None
     return {"source": _int(e, 1), "xp": _int(e, 2) or 0, "floor": _int(e, 3) or 0, "next": _int(e, 6), "job": job}
-
-
-def stack_quantity(body):
-    """irx -> (stack uid, new quantity) or None"""
-    e = _sub(body, 3)
-    uid, qty = _int(e, 3), _int(e, 1)
-    return (uid, qty) if uid is not None and qty is not None else None
 
 
 def ingredient(body):
