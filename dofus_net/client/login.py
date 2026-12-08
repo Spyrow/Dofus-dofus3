@@ -1,8 +1,8 @@
-"""Two-step login, as observed in a full capture (tools/scan_connect.py), build 3.7.12.12.
+"""Two-step login, as observed in a full capture (tools/scan_connect.py), build 3.8.2.5.
 1. connection server (dofus2-co-production:5555, plain protobuf, no Any wrapper): game token + device hash
    -> account info, then 'select server' -> one-shot ticket + game server host.
-2. game server (Any-wrapped): knc(ticket, lang) -> ... kog/meq -> ksj -> ... jpx -> kod(DH, request id 2).
-   Optionally kta(character id) to enter the character (the server then pushes the whole game state).
+2. game server (Any-wrapped): ksq(lang, ticket) -> ... ktm/mkm -> kxf -> ktp(DH, request id 2) -> ... kyd, jxw.
+   Optionally kyn(character id) to enter the character (the server then pushes the whole game state).
 Close the real game first (a second session on the same account kicks the first)."""
 import sys, os, re
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -11,27 +11,53 @@ from get_token import fetch_token
 from dh import make_kod
 import shield
 # obfuscated names, valid for the analysed build only: re-derive with tools/scan_connect.py after each update
-KNC, KOG, MEQ, KSJ, KSC, JPX, KOD, KTA = "knc", "kog", "meq", "ksj", "ksc", "jpx", "kod", "kta"
-IZN, JOW, KJT, JPE = "izn", "jow", "kjt", "jpe"
-IBJ, IBV = "ibj", "ibv"   # quest state request {1: quest id} (answered by icj while the quest is active) / refresh after icb {3: quest id, 4: -1}
-ITX = "itx"   # an interactive element's skills changed {1: {4: .., 5: skill or [skills], 6: element id}}: a quest adds an "examine" skill to it
-ITZ = "itz"   # use an interactive element {1: skill, 3: element id}
-HMS, IGK, JXJ, JSR, JWO, JTD, JST = "hms", "igk", "jxj", "jsr", "jwo", "jtd", "jst"   # attack a group / fight placement / ready / cast / end turn / turn-ready / ack
-JUO, JWJ, JVJ, JTE, JUG, JSY, JTK, JSQ = "juo", "jwj", "jvj", "jte", "jug", "jsy", "jtk", "jsq"   # fighters / fighter / turn info / turn ready / sequence end / sequence / stat change / action
-JVL = "jvl"   # sent right after the first jow when the character logs in INSIDE a fight (spell list of the fight)
-JXI, JWP = "jxi", "jwp"   # fight start (placement) / fight end (observed once)
-JNS = "jns"   # one actor arriving on the map
-ILT, IKY = "ilt", "iky"   # talk to an NPC (action, map, actor) / choose a dialog reply
-ILX, ILF, KIS = "ilx", "ilf", "kis"   # dialog opened / next dialog step (replies + message) / dialog closed
-ICA, ICJ, ICB, IBG = "ica", "icj", "icb", "ibg"   # quest lists at login / quest state / quest changed / objective done
-JOK, JNY, JOC, JNZ, JNJ = "jok", "jny", "joc", "jnz", "jnj"   # move (path keys + map id), movement done, change map (neighbour id), actor path, map actors   # izn = last message of the character-selection burst; jow = map to load
-# requests the real client sends once the character is selected, ending with kkc (= world loaded, server then pushes the map)
-LOK, LPJ = "lok", "lpj"   # the server's time-sync ({1: server time ms, 2: 60}) / the real client's empty answer, sent 100 ms after the lok that follows kkc; unanswered, the server repeats lok every 5 s and hangs up after ~7 min
-READY = [("lnt", f_varint(1, 1)), ("kne", f_varint(2, 1)), ("kkn", b""), ("kkt", b""), ("klu", b""), ("klx", b""), ("kmj", b""),
-         ("jgm", f_varint(1, 3)), ("jgm", b""), ("jcy", b""), ("kkc", b"")]
+# connection phase, ported to 3.8.2.5 (the constants keep their 3.7 names, the values are the 3.8 ones)
+KNC, MEQ, KSJ, KSC, JPX, KOD, KTA = "ksq", "mkm", "kxf", "kyd", "jxw", "ktp", "kyn"
+MAF, LNT, IZN, JOW, KJT, JPE = "maf", "lto", "jcw", "jrx", "kpx", "jsq"   # end of the selection burst / the client's answer / world may be loaded / map to load / map loaded (x2)
+KNE = "ksp"   # keep-alive {2: 1}
+# movement, dialogs, quests and interactive elements, ported to 3.8.2.5
+JOK, JNY, JOC, JNZ = "jsr", "jsn", "jsx", "jsc"   # move {2: map id, 3: path keys} / movement done / change map {2: neighbour id} / an actor's path {3: actor, 6: cells}
+JNJ, JNS = "jrj", "jsh"   # map content {8: resources, 9: elements, 11: map id, 14: actors} / one actor arriving {1: entry}
+ITZ = "ixg"   # use an interactive element {1: element id, 3: skill}
+KIQ = "knk"   # close the open interface
+ILT, IKY = "ipe", "ipq"   # talk to an NPC {1: actor, 3: map, 4: action} / choose a dialog reply {1: reply id}
+ILX, ILF, KIS = "iow", "ipd", "knq"   # dialog opened {2: map, 3: actor} / next step {1: [{3: reply id}], 2: message id} / dialog closed
+ICA, ICJ, ICB = "idx", "idn", "iej"   # quest lists at login / quest state / quest changed {1: quest id}
+IBJ, IBV = "iey", "iec"   # quest state request {1: quest id} (answered by icj while the quest is active) / refresh after a change {1: -1, 2: quest id}
+
+def jok(keys, map_id): return f_varint(2, map_id) + f_bytes(3, keys)
+def itz(skill, element): return f_varint(1, element) + (f_varint(3, skill) if skill else b"")   # protobuf omits a zero skill id
+def ilt(action, map_id, actor): return f_varint(1, actor) + f_varint(3, map_id) + f_varint(4, action)
+def ibv(quest_id): return f_varint(1, -1) + f_varint(2, quest_id)
+
+# fights, ported to 3.8.2.5
+HMS, IGK, JXJ, JSR, JWO, JTD, JST = "hpx", "ikb", "kct", "jtw", "kax", "jyg", "jxx"   # attack a group {1: actor} / placement / ready {1: 1} / cast {2: cell, 3: spell} / end turn / turn-ready {1: 1} / ack {1: 1, 2: id}
+JUO, JWJ, JVJ, JTE, JUG, JQH, JSY, JTK, JSQ = "kaa", "jyx", "jza", "jzw", "jzz", "jxb", "jxf", "jzi", "jwy"   # fighters {2: [entry]} / fighter {2: entry} / turn start {7: actor} / my turn may be played / sequence boundary / sequence start / sequence end {1: type, 2: id, 3: actor} / stat change / action {38: action id, 9: source}
+JXI, JWP = "kdg", "jyd"   # fight start (placement) / fight end (results)
+KPW = "kpw"   # sent before a map load: {1: 1} = the map is a fight map
+LOF = "luc"   # text message {4: id, 3: [arguments]} (170 = not enough action points)
+
+def hms(actor): return f_varint(1, actor)
+def cast(spell, cell): return f_varint(2, cell) + f_varint(3, spell)
+def jst(seq_id): return f_varint(1, 1) + f_varint(2, seq_id)
+
+# reconnection of a character still held in a fight: the server announces it (kxa) after the character list, the client selects it (kta) and adds ksu;
+# the selection burst then ends with lwj (no maf / izn), and the fight map is acknowledged by igk + kjt
+KSK, KSU, LWJ = "kxa", "kwx", "lwj"
+KTM = "ktm"   # normally followed by mkm (answered by kxf); without mkm the client sends kxf anyway
+JVL = "jzj"   # sent when a fight starts: {1: [{3: spell id}], 2: shortcut bar [{4: slot, 5: {1: spell id}}]}; at a reconnection the usual bar (iwr) is empty
+SENDABLE = {JOK, JNY, JOC, ITZ, KIQ, ILT, IKY, IBJ, IBV, HMS, IGK, KJT, JXJ, JSR, JWO, JTD, JST}        # gamesession.py refuses to send anything else until it is ported
+HANDLED = {JNJ, JNS, JNZ, ILX, ILF, KIS, ICA, ICJ, ICB, JUO, JWJ, JVJ, JTE, JUG, JQH, JSY, JTK, JSQ, JXI, JWP, LOF, JVL}         # server messages (besides gamestate's) whose 3.8 layout gamesession.py reads
+GAME_ACTIONS_PORTED = False   # jobs, bank, market, inventory, boost, achievements, challenges: still 3.7 (some of those names now mean something else)
+ITX = "3.7:itx"   # an interactive element's skills changed: a quest adds an "examine" skill to it
+IBG = "3.7:ibg"   # objective done (the quest state that follows still updates the objectives)
+# requests the real client sends once the character is selected; kpf = world loaded, the server then pushes the map
+LOK, LPJ = "lty", "lvi"   # the server's time-sync ({1: 60, 2: server time ms}) / the real client's empty answer, sent after the one that follows kpf; unanswered, the server repeats it every 5 s and hangs up after ~7 min
+READY = [("kqq", b""), ("kqd", b""), ("kqv", b""), ("kqy", b""), ("kql", b""),
+         ("jjh", f_varint(1, 3)), ("jjh", b""), ("jgm", b""), ("kpf", b""), ("kio", b"")]
 
 HOST, PORT = "dofus2-co-production.ankama-games.com", 5555
-CLIENT_VERSION = "3.7.14.18"
+CLIENT_VERSION = "3.8.2.5"
 SERVER_ID = 291     # id sent in the 'select server' request in the capture (ticket host: dofus2-ga-imagiro)
 
 KTB, KSP, KRU, KSL, KSN = "ktb", "ksp", "kru", "ksl", "ksn"   # random name request / the name offered / create the character / select it after the creation / name refused
@@ -39,12 +65,12 @@ KTB, KSP, KRU, KSL, KSN = "ktb", "ksp", "kru", "ksl", "ksn"   # random name requ
 DEFAULT_CREATE = {"breed": 11, "sex": 1, "head": 173, "f7": 27, "colors": bytes.fromhex("8e80b902fadfe206a8b89305ede69205a6a5cb07aab08d02")}
 
 def _characters(body):
-    """ksc body -> [(character id, name)]"""
+    """kyd body {1: [{1: character id, 2: {1: level, 2: name, ..}}]} -> [(character id, name)]"""
     out = []
     for f, v in parse(body):
-        if f == 2 and isinstance(v, bytes):
-            cid = _field_varint(v, 3); sub = _field(v, 4)
-            name = _field(sub, 6) if isinstance(sub, bytes) else None
+        if f == 1 and isinstance(v, bytes):
+            cid = _field_varint(v, 1); sub = _field(v, 2)
+            name = _field(sub, 2) if isinstance(sub, bytes) else None
             out.append((cid, name.decode("utf-8", "replace") if isinstance(name, bytes) else name))
     return out
 
@@ -82,16 +108,19 @@ def game_step(ticket, host, enter=False, idle=15, collect=None, quiet=False, ent
     log("info", f"Connexion au serveur de jeu {host}:{PORT}")
     c = GameConn(host, PORT); c.s.settimeout(1.0)
     if on_ready: on_ready(c)
-    c.send(request(KNC, f_bytes(1, ticket) + f_bytes(2, "fr"))); log("action", "→ knc (ticket)")
-    world_loaded = False; lpj_sent = 0; char_id = None; sent_kod = False; first_jow = True; pending_jow = None; saw_jvl = False; in_fight_login = False; creating = None; name_tries = 0; created_name = None
+    c.send(request(KNC, f_bytes(1, "fr") + f_bytes(3, ticket))); log("action", f"→ {KNC} (ticket)")
+    if create is not None and not create.get("done"): log("warn", "création de personnage pas encore portée en 3.8 : ignorée"); create = None
+    world_loaded = False; lpj_sent = 0; char_id = None; sent_kod = False; first_jow = True; pending_jow = None; fight_map = False; in_fight_login = False; creating = None; name_tries = 0; created_name = None
+    ktm_at = None   # ktm seen, mkm not yet: a character held in a fight gets no mkm, the client then goes on by itself
     while True:
         now = time.time()
         if pending_jow and now - pending_jow[1] >= 1.2:      # capture of a reconnection inside a fight: the client waits ~1.9 s, then igk + kjt (no jpe) and the server pushes the fight state
             mid = pending_jow[0]; pending_jow = None
-            if saw_jvl: c.send(request(IGK)); c.send(request(KJT, f_varint(1, mid))); log("action", f"→ carte de combat {mid} chargée (igk + kjt) : reprise du combat")
-            else: c.send(request(KJT, f_varint(1, mid))); c.send(request(JPE, f_varint(1, mid))); log("action", f"→ carte {mid} chargée (kjt + jpe)")
+            if fight_map: c.send(request(IGK)); c.send(request(KJT, f_varint(1, mid))); log("action", f"→ carte de combat {mid} chargée : reprise du combat")
+            else: c.send(request(KJT, f_varint(1, mid))); c.send(request(JPE, f_varint(1, mid))); log("action", f"→ carte {mid} chargée ({KJT} + {JPE})")
+        if ktm_at and now - ktm_at >= 1.0: ktm_at = None; c.send(request(KSJ)); log("action", f"→ {KSJ}")
         if (stop is not None and stop.is_set()) or (max_seconds and now - t0 > max_seconds): break
-        if heartbeat and now - last_hb >= heartbeat: c.send(request("kne", f_varint(2, 1))); last_hb = now
+        if heartbeat and now - last_hb >= heartbeat: c.send(request(KNE, f_varint(2, 1))); last_hb = now
         try: t, body = c.recv_message()
         except socket.timeout:
             if idle and time.time() - last_rx > idle:
@@ -108,17 +137,20 @@ def game_step(ticket, host, enter=False, idle=15, collect=None, quiet=False, ent
         if not quiet: print(t, len(body))
         if t == LOK and world_loaded:
             c.send(request(LPJ)); lpj_sent += 1
-            log("action", f"→ lpj (réponse au lok n° {lpj_sent}, connexion ouverte depuis {time.time() - t0:.0f} s)")
-        if t == IZN and enter_map and enter:
+            log("action", f"→ {LPJ} (réponse au {LOK} n° {lpj_sent}, connexion ouverte depuis {time.time() - t0:.0f} s)")
+        if t == MAF and enter: c.send(request(LNT, f_varint(1, 1))); log("action", f"→ {LNT}")
+        if enter_map and enter and (t == IZN or (t == LWJ and in_fight_login and not world_loaded)):
             for name, b in READY: c.send(request(name, b))
+            if in_fight_login: c.send(request(LNT, f_varint(1, 1)))
             world_loaded = True
-            log("action", "→ requêtes « monde chargé » (lnt … kkc)")
+            log("action", "→ requêtes « monde chargé »")
         elif t == JOW and enter_map:   # ack the map load like the client (kjt + jpe)
             mid = next((v for f, v in parse(body) if f == 1 and isinstance(v, int)), None)
-            if mid and first_jow: first_jow = False; saw_jvl = False; pending_jow = (mid, time.time())      # the login map: wait a moment to see whether we are inside a fight
-            elif mid: c.send(request(KJT, f_varint(1, mid))); c.send(request(JPE, f_varint(1, mid))); log("action", f"→ carte {mid} chargée (kjt + jpe)")
-        if t == JVL and pending_jow: saw_jvl = True
-        if t == MEQ: c.send(request(KSJ)); log("action", "→ ksj")
+            if mid and first_jow: first_jow = False; pending_jow = (mid, time.time())      # the login map: wait a moment, like the client
+            elif mid and not fight_map: c.send(request(KJT, f_varint(1, mid))); c.send(request(JPE, f_varint(1, mid))); log("action", f"→ carte {mid} chargée ({KJT} + {JPE})")
+        if t == KPW: fight_map = bool(_field_varint(body, 1))      # a fight map is acknowledged by fightbot (igk + kjt, no jpe)
+        if t == KTM: ktm_at = time.time()
+        if t == MEQ: ktm_at = None; c.send(request(KSJ)); log("action", f"→ {KSJ}")
         elif t == KSP and creating == "name":      # {1: random name}
             created_name = _field(body, 1); created_name = created_name.decode() if isinstance(created_name, bytes) else created_name
             c.send(_kru(created_name, create)); creating = "sent"; create["done"] = True; log("action", f"→ kru (création du personnage « {created_name} »)")
@@ -126,10 +158,13 @@ def game_step(ticket, host, enter=False, idle=15, collect=None, quiet=False, ent
             name_tries += 1
             if name_tries > 5: log("error", "création du personnage : nom refusé 5 fois"); break
             creating = "name"; c.send(request(KTB)); log("warn", "nom refusé : nouveau nom aléatoire")
-        elif t == "ksk": in_fight_login = True    # the server announces a character still held in a fight
-        elif t == KSC:   # {2: {3: character id, ...}}
-            sub = _field(body, 2)
-            if sub is not None: char_id = _field_varint(sub, 3)
+        elif t == KSK and enter and char_id and not in_fight_login:    # the character is still held in a fight
+            in_fight_login = True
+            if not sent_kod: kod, _a = make_kod(); c.send(request(KOD, f_bytes(1, kod), req_id=2)); sent_kod = True
+            c.send(request(KTA, f_varint(1, char_id))); c.send(request(KSU)); log("action", f"→ {KTA} + {KSU} (reprise du personnage {char_id} en combat)")
+        elif t == KSC:   # {1: {1: character id, ...}}
+            sub = _field(body, 1)
+            if sub is not None: char_id = _field_varint(sub, 1)
             chars = _characters(body)
             if create is not None and not create.get("done") and creating is None:     # a character was asked for: create it like the client (random name, then kru)
                 creating = "after_kod" if not sent_kod else "name"      # the name request goes out after the DH exchange (kod), as the client does
@@ -137,12 +172,10 @@ def game_step(ticket, host, enter=False, idle=15, collect=None, quiet=False, ent
             elif creating == "sent" and chars:      # the creation worked: the client then selects the new character with ksl
                 cid = next((i for i, n in chars if n == created_name), chars[0][0]); char_id = cid; creating = "done"
                 c.send(request(KSL, f_varint(1, cid) + f_varint(3, 1))); log("action", f"→ ksl (sélection du personnage créé {cid})")
-            if in_fight_login and enter:   # the real client resumes with a bare ksu, not kta
-                c.send(request("ksu")); log("action", "→ ksu (reprise du personnage en combat)")
         elif t == JPX and not sent_kod:
-            kod, _a = make_kod(); c.send(request(KOD, f_bytes(1, kod), req_id=2)); sent_kod = True; log("action", "→ kod (échange DH)")
+            kod, _a = make_kod(); c.send(request(KOD, f_bytes(1, kod), req_id=2)); sent_kod = True; log("action", f"→ {KOD} (échange DH)")
             if creating == "after_kod": creating = "name"; c.send(request(KTB)); log("action", "→ ktb (nom aléatoire pour le nouveau personnage, après kod)")
-            if enter and char_id and not in_fight_login and not (create is not None and not create.get("done")): c.send(request(KTA, f_varint(1, char_id))); log("action", f"→ kta (sélection du personnage {char_id})")
+            if enter and char_id and not in_fight_login and not (create is not None and not create.get("done")): c.send(request(KTA, f_varint(1, char_id))); log("action", f"→ {KTA} (sélection du personnage {char_id})")
     return c
 
 def _field_varint(body, num):

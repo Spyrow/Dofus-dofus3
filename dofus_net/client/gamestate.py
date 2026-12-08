@@ -1,14 +1,15 @@
 """Decode the game-state messages pushed after character selection into a web-UI snapshot (see accounts.sample_character).
 
 Message names are obfuscated and rotate every build (re-derive with tools/scan_connect.py):
-  KSC  character selection info {2: {3: character id, 4: {6: name}}}
+  KSC  character info (3.8.2.5: kyd) {1: {1: character id, 2: {1: level, 2: name, 5: {6: breed id}}}}
+       Ported to 3.8: KSC, JOW, KRG, ISM (see each decoder); IRL / IQX / IPE below are still the 3.7 ones.
   KRG  characteristics {1: {1: [entry]}}; entry = {2: id (absent = 0), <value>} with the value a one-field sub-message
        under field 1, 3 or 5 (empty = 0). Ids = the game's CharacteristicData ids (1 = AP, 23 = MP, 0 = hit points...).
   IRL  inventory items {2: [{1: {3: quantity, 4: item id, 5: unique id, 7: [{5: value, 10: effect id}]}, 4: position}]};
        position 63 = not equipped (Dofus 2 value). IQX = one item added later, same entry under field 2.
   IPE  jobs {1: [{2: job id, 3: level}]}
   ISM  spell shortcut bar {1: [{2: {1: spell id}, 3: slot}]} (empty slots have no field 2): the character's usable spells.
-       The class is in KSC ({2: {4: {5: {3: breed id}}}}); unlock levels would come from the static tables.
+       The class is in KSC; unlock levels would come from the static tables.
   JOW  current map {1: map id} (pushed on every map load; map ids resolve through gamedata.map_info). TENTATIVE: verified
        only against one capture (same id as the map of the actor list); confirm on a capture with a map change.
 Names come from gamedata.py (tools/export_gamedata.py); without it ids are shown raw. Spells were not found in the
@@ -17,7 +18,7 @@ analysed capture (level-1 character): not decoded.
 import gamedata
 from wire import parse
 
-KSC, KRG, IRL, IQX, IPE, JOW, ISM = "ksc", "krg", "irl", "iqx", "ipe", "jow", "ism"
+KSC, KRG, IRL, IQX, IPE, JOW, ISM = "kyd", "kwb", "irl", "iqx", "ipe", "jrx", "iwr"
 KNOWN = {0: ("Vie", "Points de vie (base)"), 1: ("Points", "PA"), 23: ("Points", "PM"),   # fallback without gamedata
          26: ("Points", "Invocations"), 48: ("Vie", "Prospection")}
 NOT_EQUIPPED = 63
@@ -40,80 +41,75 @@ def _value(sub):
     return None
 
 
-def characteristics(body):
-    """KRG body -> {characteristic id: value} (empty entries are 0 and omitted)."""
-    out = {}
+def _entries(body):
+    """KRG body {3: {6: [entry]}} -> (characteristic id, container field, {field: value}); entry = {5: id (absent = 0), <container>}."""
     for f, inner in parse(body):
-        if f != 1: continue
+        if f != 3 or not isinstance(inner, bytes): continue
         for f2, entry in parse(inner):
-            if f2 != 1: continue
-            cid, val = 0, None
-            for f3, v in parse(entry):
-                if f3 == 2 and isinstance(v, int): cid = v
-                elif f3 in (1, 3, 5) and isinstance(v, bytes) and val is None: val = _value(v)
-            if val is not None: out[cid] = val
+            if f2 != 6: continue
+            items = parse(entry)
+            cid = next((v for f3, v in items if f3 == 5 and isinstance(v, int)), 0)
+            for f3, v in items:
+                if f3 in (2, 3, 4) and isinstance(v, bytes): yield cid, f3, {g: _signed(x) for g, x in parse(v) if isinstance(x, int)}
+
+
+def characteristics(body):
+    """KRG body -> {characteristic id: value} (empty entries are omitted). Containers: 2 = AP / MP (7 = maximum), 3 = {1: value},
+    4 = {3: base, 6: equipment bonus}. Life (0) gets the vitality (11) added: it is the maximum life."""
+    out = {}
+    for cid, kind, e in _entries(body):
+        if not e: continue
+        out[cid] = e.get(7, 0) if kind == 2 else e.get(1, 0) if kind == 3 else e.get(3, 0) + e.get(6, 0)
+    if 0 in out: out[0] += out.get(11, 0)
     return out
 
 
 def base_characteristics(body):
-    """KRG body -> {characteristic id: base value} : sub-field 7 only (sub-field 5 holds the equipment bonus, e.g. Force 47 from items).
-    The unspent capital points (id 3) live in sub-field 7 too."""
-    out = {}
-    for f, inner in parse(body):
-        if f != 1: continue
-        for f2, entry in parse(inner):
-            if f2 != 1: continue
-            cid, val = 0, 0
-            for f3, v in parse(entry):
-                if f3 == 2 and isinstance(v, int): cid = v
-                elif f3 == 5 and isinstance(v, bytes) and v:
-                    try: val = next((_signed(x) for g, x in parse(v) if g == 7 and isinstance(x, int)), 0)
-                    except (ValueError, IndexError): val = 0
-            out[cid] = val
-    return out
+    """KRG body -> {characteristic id: base value} (without the equipment bonus). The unspent capital points (id 3) are a base value too."""
+    return {cid: e.get(7, 0) if kind == 2 else e.get(3, 0) for cid, kind, e in _entries(body) if kind != 3}
 
 
 def selection(body):
     """KSC body -> (character id, name) or (None, None)."""
     try:
-        sub = next(v for f, v in parse(body) if f == 2)
-        cid = next((v for f, v in parse(sub) if f == 3 and isinstance(v, int)), None)
-        info = next((v for f, v in parse(sub) if f == 4), b"")
-        name = next((v.decode("utf-8", "replace") for f, v in parse(info) if f == 6 and isinstance(v, bytes)), None)
+        sub = next(v for f, v in parse(body) if f == 1)
+        cid = next((v for f, v in parse(sub) if f == 1 and isinstance(v, int)), None)
+        info = next((v for f, v in parse(sub) if f == 2), b"")
+        name = next((v.decode("utf-8", "replace") for f, v in parse(info) if f == 2 and isinstance(v, bytes)), None)
         return cid, name
     except (StopIteration, ValueError, IndexError):
         return None, None
 
 
 def level_of(body):
-    """KSC body -> the character's level (2.4.3) or None."""
+    """KSC body -> the character's level (1.2.1) or None."""
     try:
-        e = next(v for f, v in parse(body) if f == 2 and isinstance(v, bytes))
-        c = next(v for f, v in parse(e) if f == 4 and isinstance(v, bytes))
-        return next((v for f, v in parse(c) if f == 3 and isinstance(v, int)), None)
+        e = next(v for f, v in parse(body) if f == 1 and isinstance(v, bytes))
+        c = next(v for f, v in parse(e) if f == 2 and isinstance(v, bytes))
+        return next((v for f, v in parse(c) if f == 1 and isinstance(v, int)), None)
     except (StopIteration, ValueError, IndexError): return None
 
 
 def breed_of(body):
     """KSC body -> breed id or None."""
     try:
-        sub = next(v for f, v in parse(body) if f == 2)
-        info = next(v for f, v in parse(sub) if f == 4)
+        sub = next(v for f, v in parse(body) if f == 1)
+        info = next(v for f, v in parse(sub) if f == 2)
         five = next(v for f, v in parse(info) if f == 5)
-        return next((v for f, v in parse(five) if f == 3 and isinstance(v, int)), None)
+        return next((v for f, v in parse(five) if f == 6 and isinstance(v, int)), None)
     except (StopIteration, ValueError, IndexError):
         return None
 
 
-def shortcut_spells(body):
-    """ISM body -> [(slot, spell id)]."""
+def shortcut_spells(body, field=3):
+    """ISM body {3: [{4: slot, 5: {1: spell id}}]} (field 2 in the fight's spell list) -> [(slot, spell id)]."""
     out = []
     for f, v in parse(body):
-        if f != 1 or not isinstance(v, bytes): continue
+        if f != field or not isinstance(v, bytes): continue
         e = {f2: v2 for f2, v2 in parse(v)}
-        if isinstance(e.get(2), bytes):
-            sid = next((v3 for f3, v3 in parse(e[2]) if f3 == 1 and isinstance(v3, int)), None)
-            if sid: out.append((e.get(3, 0), sid))
+        if isinstance(e.get(5), bytes):
+            sid = next((v3 for f3, v3 in parse(e[5]) if f3 == 1 and isinstance(v3, int)), None)
+            if sid: out.append((e.get(4, 0), sid))
     return out
 
 

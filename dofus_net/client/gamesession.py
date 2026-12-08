@@ -16,10 +16,10 @@ FISHING_JOB = 36        # job id of the fisherman (the goujon spots)
 FISH_START_WAIT, FISH_END_WAIT = 12, 45      # seconds to wait for a fishing spot to start / finish (a normal harvest answers within 3 s and ends in 15)
 
 QUEST_MSGS = {login.ICA, login.ICJ, login.ICB, login.IBG, login.ILX, login.ILF, login.KIS}
-FIGHT_MSGS = {login.JUO, login.JWJ, login.JVJ, login.JTE, login.JUG, login.JSY, login.JTK, login.JSQ, login.JXI, login.JWP}   # JWP was missing: the fight engine never saw the end of a fight
+FIGHT_MSGS = {login.JUO, login.JWJ, login.JVJ, login.JTE, login.JUG, login.JQH, login.JSY, login.JTK, login.JSQ, login.JXI, login.JWP}   # JWP was missing: the fight engine never saw the end of a fight
 BANK_MSGS = {"jyf", "iru", "isg", "kbr"}      # bank window opened / stacks left the bag / a stack came back / window closed (see GAME_PROTOCOL.md, Banque)
 JOB_MSGS = gamejobs.MESSAGES | {gamestate.IRL, gamestate.IQX} | BANK_MSGS   # harvest / craft / inventory / job experience (see gamejobs.py)
-KEEP = {login.JNJ, login.JNS, login.JNZ, login.JXI, login.JWP} | QUEST_MSGS | FIGHT_MSGS | JOB_MSGS | {"lof", gamestate.KSC, gamestate.KRG, gamestate.IRL, gamestate.IQX, gamestate.IPE, gamestate.ISM, gamestate.JOW}
+KEEP = {login.JNJ, login.JNS, login.JNZ, login.JXI, login.JWP} | QUEST_MSGS | FIGHT_MSGS | JOB_MSGS | {login.LOF, login.JVL, gamestate.KSC, gamestate.KRG, gamestate.IRL, gamestate.IQX, gamestate.IPE, gamestate.ISM, gamestate.JOW}
 RECONNECT_PAUSES = (3, 15, 30, 60, 120, 180, 240, 300, 420, 600)
 MAX_SUPERVISED_FAILURES = 8     # failed automatic reconnections (each one already waits through RECONNECT_PAUSES) before giving up
 SUPERVISOR_RETRY = 600          # seconds between two automatic reconnection rounds
@@ -125,13 +125,14 @@ class Session:
             if t == login.JWP:      # the fight is over: the server does not push the life again, so take the one followed during the fight (else the old value stays and the bot thinks it is hurt or rested)
                 hp_now, hp_max = self.fight.my_hp, self.stats.get(0)
                 if hp_now is not None and hp_max: self.stats[97] = -max(0, hp_max - hp_now); self._hp_obs = None; self.log("info", f"vie après le combat : {max(0, min(hp_now, hp_max))}/{hp_max}")
-        elif t == "lof" and self.in_fight: self.fight.on_message(t, body)      # a cast refused (not enough AP...); the message is also sent outside fights, where it must not mean "in a fight"
+        elif t == login.LOF and self.in_fight: self.fight.on_message(t, body)      # a cast refused (not enough AP...); the message is also sent outside fights, where it must not mean "in a fight"
         if t == gamestate.KRG:
             try: self.stats = gamestate.characteristics(body); self.base.update(gamestate.base_characteristics(body))
             except (ValueError, IndexError): pass
-            self._krg_event.set(); self._maybe_auto_boost()
-        elif t == gamestate.ISM:
-            sl = gamestate.shortcut_spells(body)
+            self._krg_event.set()
+            if login.GAME_ACTIONS_PORTED: self._maybe_auto_boost()
+        elif t in (gamestate.ISM, login.JVL):
+            sl = gamestate.shortcut_spells(body, 2 if t == login.JVL else 3)
             if sl: self.spell_ids = [sid for _slot, sid in sorted(sl)]
         if t == gamestate.KSC:
             self.char_id = gamestate.selection(body)[0]; self.breed_id = gamestate.breed_of(body); self.level = gamestate.level_of(body)
@@ -156,20 +157,20 @@ class Session:
                     if el is not None and el.get("skill") != upd[1]:
                         self.log("info", f"Élément {upd[0]} : compétence {el.get('skill')} → {upd[1]} (type {upd[2]})")
                         el["skill"], el["type"] = upd[1], upd[2]
-        elif t in (login.JNJ, login.JNS):      # jnj {3: [entry]} / jns {1: entry}; entry = {1: actor id, 2: {3: cell, 4: direction}, 3: ...}
+        elif t in (login.JNJ, login.JNS):      # jnj {14: [entry]} / jns {1: entry}; entry = {1: actor id, 2: {4: cell, 2: direction}, 3: ...}
             for f, v in parse(body):
-                if f != (3 if t == login.JNJ else 1) or not isinstance(v, bytes): continue
+                if f != (14 if t == login.JNJ else 1) or not isinstance(v, bytes): continue
                 self._register_actor(v)
             if t == login.JNJ:
                 with self._lock: self.elements.update(gamedoors.elements(body))
                 try: self._census_resources()
                 except Exception as e: self.log("warn", f"recensement des ressources impossible : {e}")
-                for f, v in parse(body):      # field 2: the map's resources {3: element, 4: cell, 5: state}; state present (1 harvested, 2 being harvested) = nothing to take now
-                    if f == 2 and isinstance(v, bytes):
+                for f, v in parse(body):      # field 8: the map's resources {4: element, 2: cell, 1: state}; state present (1 harvested, 2 being harvested) = nothing to take now
+                    if f == 8 and isinstance(v, bytes):
                         r = dict(parse(v))
-                        if isinstance(r.get(3), int):
-                            if r.get(5) in (1, 2): self.unavailable[r[3]] = float("inf")
-                            else: self.unavailable.pop(r[3], None)
+                        if isinstance(r.get(4), int):
+                            if r.get(1) in (1, 2): self.unavailable[r[4]] = float("inf")
+                            else: self.unavailable.pop(r[4], None)
         elif t == login.JXI:
             self.log("event", "Combat engagé")
         elif t == login.JWP:
@@ -193,7 +194,7 @@ class Session:
             name = (gamedata.quest_data("quests", qid) or {}).get("name") or qid
             self.log("event", f"Quête modifiée : « {name} »")
             try:
-                self._send(login.IBV, f_varint(3, qid) + f_varint(4, -1))   # same as the real client: the server answers with icj
+                self._send(login.IBV, login.ibv(qid))   # same as the real client: the server answers with icj
                 self._send(login.IBJ, f_varint(1, qid))                     # a quest that has just started is only loaded by an explicit state request
             except RuntimeError: pass
         elif t == login.IBG:
@@ -204,7 +205,7 @@ class Session:
             self.log("event", f"Objectif accompli : {gamequests.objective_text(oid)}")
             self._learn_use(oid)
         elif t == login.ILX:
-            actor = _vi(body, 5)
+            actor = _vi(body, 3)
             with self._lock: self.dialog = {"actor": actor, "text": None, "replies": []}
             self._dlg = {"npc": self.npcs.get(actor), "map": self.map_id, "path": [], "t": time.time(), "active": self._active_objectives()}
         elif t == login.ILF:
@@ -220,13 +221,13 @@ class Session:
             d, self._dlg = self._dlg, None
             if d: threading.Timer(6.0, self._dlg_done, (d,)).start()   # the server confirms an objective shortly after the dialog ends
             self.log("event", "Dialogue terminé"); self._dialog_event.set()
-        elif t == login.JNZ:      # {1: packed path (cells), 4: actor id}
-            e = dict(parse(body)); path = []; raw = e.get(1)
+        elif t == login.JNZ:      # {6: packed path (cells), 3: actor id}
+            e = dict(parse(body)); path = []; raw = e.get(6)
             if isinstance(raw, bytes):
                 i = 0
                 while i < len(raw):
                     v, i = dec_varint(raw, i); path.append(v & 0xFFF)
-            aid = e.get(4)
+            aid = e.get(3)
             if path and isinstance(aid, int):
                 aid = aid - (1 << 64) if aid >= 1 << 63 else aid
                 with self._lock:
@@ -244,7 +245,7 @@ class Session:
 
     def _register_actor(self, entry):
         e = dict(parse(entry)); aid = e.get(1)
-        cell = next((c for f2, c in parse(e[2]) if f2 == 3 and isinstance(c, int)), None) if isinstance(e.get(2), bytes) else None
+        cell = next((c for f2, c in parse(e[2]) if f2 == 4 and isinstance(c, int)), None) if isinstance(e.get(2), bytes) else None
         if not isinstance(aid, int) or cell is None: return
         aid = aid - (1 << 64) if aid >= 1 << 63 else aid
         with self._lock:
@@ -292,7 +293,7 @@ class Session:
                 n += 1; time.sleep(0.3)
         finally:
             self._bank_closed.clear()
-            try: self._send("kiq"); self._bank_closed.wait(3)
+            try: self._send(login.KIQ); self._bank_closed.wait(3)
             except RuntimeError: pass
         self.log("event", f"Banque : {n} pile(s) de ressources déposée(s)")
         return n
@@ -440,7 +441,7 @@ class Session:
                 path, _ = self.plan(stand)
                 if path and len(path) > 1: self._walk(path)
             self._harvest_started.clear(); self._harvest_end.clear(); t0 = time.time()
-            self._send(login.ITZ, f_varint(1, e["skill"]) + f_varint(3, element))
+            self._send(login.ITZ, login.itz(e["skill"], element))
             self.log("action", f"→ itz : récolte de l'élément {element} « {name} » (compétence {e['skill']}) depuis la case {self.my_cell}, ressource en {cell}" + ("" if known else " (estimée)"))
             if self._harvest_started.wait(start_wait): break
             self._unlock_after_use(self.my_cell)
@@ -580,12 +581,12 @@ class Session:
             path, err = self.plan(stand)
             if err: raise RuntimeError(f"case d'utilisation inaccessible : {err}")
             if len(path) > 1: self._walk(path)
-        self._send(login.ITZ, f_varint(1, e["skill"]) + f_varint(3, element)); self.log("action", f"→ itz : offre de quête (élément {element}) depuis la case {self.my_cell}")
+        self._send(login.ITZ, login.itz(e["skill"], element)); self.log("action", f"→ itz : offre de quête (élément {element}) depuis la case {self.my_cell}")
         time.sleep(1.2)
         self._send("icf", f_varint(1, quest_id)); self.log("action", f"→ icf : accepter la quête {quest_id}")
         end = time.time() + 5
         while time.time() < end and quest_id not in self.quests: time.sleep(0.2)
-        try: self._send("kiq")
+        try: self._send(login.KIQ)
         except RuntimeError: pass
         if quest_id not in self.quests: raise RuntimeError("la quête n'a pas été acceptée")
 
@@ -615,7 +616,7 @@ class Session:
                     try: self._do_go(c)
                     except RuntimeError: continue
                 self._craft_open.clear(); self._craft_skill = None
-                self._send(login.ITZ, f_varint(1, skill) + f_varint(3, el))
+                self._send(login.ITZ, login.itz(skill, el))
                 self.log("action", f"→ itz : atelier {el} depuis la case {self.my_cell}")
                 if self._craft_open.wait(3): opened = el; gamejobs.remember_stand(mid, el, self.my_cell); break
                 self._unlock_after_use(self.my_cell)
@@ -836,6 +837,7 @@ class Session:
 
     def _send(self, name, body=b""):
         if self.conn is None: raise RuntimeError("non connecté")
+        if name not in login.SENDABLE and not login.GAME_ACTIONS_PORTED: raise RuntimeError(f"action pas encore portée en 3.8 : « {name} » non envoyé")
         self.trace("C", name, body)
         self.conn.send(request(name, body))
         self._note_sent(name, body)
@@ -845,12 +847,12 @@ class Session:
         now = time.time(); self._sent_tail.append((now, name))
         try:
             if name == login.JOK:
-                raw = next((v for f, v in parse(body) if f == 1 and isinstance(v, bytes)), b""); i = 0; last = None
+                raw = next((v for f, v in parse(body) if f == 3 and isinstance(v, bytes)), b""); i = 0; last = None
                 while i < len(raw): v, i = dec_varint(raw, i); last = v & 0xFFF
                 if last is not None: self._last["jok"] = (now, self.map_id, last)
             elif name == login.ITZ:
                 stand = (self._last.get("jok") or (0, None, self.my_cell))[2] if self._last.get("jok") and self._last["jok"][1] == self.map_id else self.my_cell
-                self._last["itz"] = (now, self.map_id, _vi(body, 1), _vi(body, 3), stand)
+                self._last["itz"] = (now, self.map_id, _vi(body, 3), _vi(body, 1), stand)
             elif name in (login.JOC, login.HMS): self._last["joc" if name == login.JOC else "hms"] = now
             elif name in (login.ILT, login.IKY): self._last["talk"] = now      # a dialog (talk / reply) can move the character too: a quest scene is not a door
         except (ValueError, IndexError): pass
@@ -886,8 +888,8 @@ class Session:
         started = time.time()
         for attempt in range(attempts):     # after a refused request (joc, itz...) the server swallows the first move: send it once more; then close any open interface (kiq)
             if attempt == 2:
-                self._send("kiq"); self.log("action", "→ kiq : fermer l'interface ouverte (longue-vue, menu...) avant de réessayer"); time.sleep(1.2)
-            self._send(login.JOK, f_bytes(1, b"".join(enc_varint(k) for k in keys)) + f_varint(2, self.map_id))
+                self._send(login.KIQ); self.log("action", "→ kiq : fermer l'interface ouverte (longue-vue, menu...) avant de réessayer"); time.sleep(1.2)
+            self._send(login.JOK, login.jok(b"".join(enc_varint(k) for k in keys), self.map_id))
             self.log("action", f"→ jok : {len(path) - 1} cases, de {path[0]} à {path[-1]}" + (f" ({attempt + 1}e envoi)" if attempt else ""))
             if self._moved.wait(3): break
         else:
@@ -1033,7 +1035,7 @@ class Session:
                 if len(best) > 1: self._walk(best)
         self._mapchanged.clear()
         self._last_use = {"t": time.time(), "map": frm, "element": element, "skill": e["skill"], "stand": self.my_cell}      # learned if an objective is validated right after (IBG)
-        self._send(login.ITZ, (f_varint(1, e["skill"]) if e["skill"] else b"") + f_varint(3, element))   # protobuf omits a zero skill id
+        self._send(login.ITZ, login.itz(e["skill"], element))
         self.log("action", f"→ itz : élément {element} (compétence {e['skill']})")
         if until:      # quest objective ("read the book", "use ..."): done when until() says so; a map change is a door and learned below
             t0 = time.time()
@@ -1045,7 +1047,7 @@ class Session:
                 got = [f"{t}={b.hex()[:30]}" for ts, t, b in list(self.recent) if ts >= t0 and t not in ("knb", "jnz", None)]      # what the server answered: tells why the use did not count
                 self.log("info", "  réponses du serveur après l'utilisation : " + (", ".join(got[:8]) or "aucune"))
                 if any(g.startswith("hgq=") or g.startswith("itv=") for g in got):      # an interface opened (zaap...): the quest may count the examination only once it is closed
-                    self._send("kiq"); time.sleep(1.5)
+                    self._send(login.KIQ); time.sleep(1.5)
                     try: self.sync_quests()
                     except Exception: pass
                     if until(): return True
@@ -1141,7 +1143,7 @@ class Session:
             try: done = self._do_use(st["element"], st["stand"], until)
             except RuntimeError as err: self.log("info", f"  sans effet : {err}"); return False
             if done: return True
-            if st.get("kiq"): self._send("kiq"); time.sleep(1.0)
+            if st.get("kiq"): self._send(login.KIQ); time.sleep(1.0)
         return bool(until())
 
     def use_for_objective(self, words, until, max_cells=6, strict=False):
@@ -1165,7 +1167,7 @@ class Session:
                 self.log("info", f"Objectif : utilisation de l'élément {e} « {name(e) or '?'} » depuis la case {c if c is not None else 'actuelle'}")
                 try:
                     if self._do_use(e, c, until):
-                        self._send("kiq"); time.sleep(0.6)      # an examined object may leave its interface open (the first move would be swallowed)
+                        self._send(login.KIQ); time.sleep(0.6)      # an examined object may leave its interface open (the first move would be swallowed)
                         return True
                 except autopilot.DesyncError: raise
                 except RuntimeError as err: self.log("info", f"  sans effet : {err}")
@@ -1222,6 +1224,8 @@ class Session:
         with self._lock: cell = self.actors.get(actor); mons = list(self.groups.get(actor, []))
         m = self.mapdata()
         if cell is None or not m: raise RuntimeError("groupe introuvable sur la carte")
+        if not any(sp.fx for sp in self.fight._ai_spells()):      # stale gamedata.json: every spell would be worth nothing and the character would just stand there
+            raise RuntimeError("effets des sorts inconnus : relance tools/export_gamedata.py avant de combattre")
         limit = fightbot.MAX_GROUP if max_group is None else max_group
         if len(mons) > limit: raise RuntimeError(f"groupe trop gros ({len(mons)} monstres, max {limit})")
         for attempt in range(2):      # the monsters walk about: the group may have moved while we walked or waited, so the second try starts from where it is now
@@ -1242,7 +1246,7 @@ class Session:
                 if self.my_cell not in ({gamemaps.from_xy(x + dx, y + dy) for dx, dy in gamemaps.DIRS} - {None}): continue      # it moved away during the walk: look again
             self._mapchanged.clear(); t0 = time.time()
             if self._trace is None: self._trace = []      # from the attack on: the placement messages (challenges...) arrive right after the map load
-            self._send(login.HMS, f_varint(2, actor)); self.log("action", f"→ hms : attaquer le groupe {actor} ({', '.join(gamedata.quest_data('monsters', i) or str(i) for i in mons)}) depuis la case {self.my_cell}, groupe en {cell}")
+            self._send(login.HMS, login.hms(actor)); self.log("action", f"→ hms : attaquer le groupe {actor} ({', '.join(gamedata.quest_data('monsters', i) or str(i) for i in mons)}) depuis la case {self.my_cell}, groupe en {cell}")
             if self._mapchanged.wait(8): break
             got = [t for ts, t, _b in list(self.recent) if ts >= t0 and t not in ("knb", None)]
             self.log("warn", f"hms sans effet (groupe en {cell}, moi en {self.my_cell}) ; réponses du serveur : " + (", ".join(got[:8]) or "aucune"))
@@ -1338,7 +1342,7 @@ class Session:
                         self.log("warn", f"approche refusée vers la case {path[-1]} : autre case autour du PNJ")
                 if err: raise err
         self._dialog_event.clear()
-        self._send(login.ILT, f_varint(1, 3) + f_varint(2, mid) + f_varint(3, actor))
+        self._send(login.ILT, login.ilt(3, mid, actor))
         self.log("action", f"→ ilt : parler au PNJ {actor}")
         t0 = time.time()
         if not self._dialog_event.wait(5):
@@ -1350,7 +1354,7 @@ class Session:
     def close_dialog(self):
         """A dialog that stays open without replies (a one-line NPC) blocks every move: close it like the real client does (kiq)."""
         if not self.dialog: return
-        try: self._send("kiq")
+        try: self._send(login.KIQ)
         except RuntimeError: return
         for _ in range(10):
             if not self.dialog: return
@@ -1468,11 +1472,12 @@ class Session:
 
             def on_message(t, body):
                 self.recent.append((time.time(), t, body)); self.trace("S", t, body)
+                if not login.GAME_ACTIONS_PORTED and t not in login.HANDLED | {gamestate.KSC, gamestate.KRG, gamestate.JOW, gamestate.ISM}: return      # the other handlers read 3.7 layouts
                 if t not in KEEP:
                     if self.fight.chal.listening(): self.fight.on_challenge_message(t, body)      # a message the bot does not know, around a map load: a challenge announcement?
                     return
                 self._on_map_message(t, body)
-                if t in (login.JNJ, login.JNS, login.JNZ, login.JXI, login.JWP) or t in QUEST_MSGS or t in FIGHT_MSGS or t == "lof": return
+                if t in (login.JNJ, login.JNS, login.JNZ, login.JXI, login.JWP) or t in QUEST_MSGS or t in FIGHT_MSGS or t == login.LOF: return
                 if t in gamejobs.MESSAGES:
                     if t != gamejobs.IPZ: return
                     job = (gamejobs.job_xp(body) or {}).get("job")
@@ -1484,7 +1489,8 @@ class Session:
                     with self._lock: self.character = name
                     self.log("event", f"Personnage : {name}")
                 elif t == gamestate.KRG and self.status != "connected":
-                    self.set_status("connected"); self.claim_achievements_later(8.0)      # validate what is waiting once the world is loaded
+                    self.set_status("connected")
+                    if login.GAME_ACTIONS_PORTED: self.claim_achievements_later(8.0)      # validate what is waiting once the world is loaded
                 elif t == gamestate.JOW:
                     mid = next((v for f, v in gamestate.parse(body) if f == 1 and isinstance(v, int)), None)
                     info = gamedata.map_info(mid) if mid else None

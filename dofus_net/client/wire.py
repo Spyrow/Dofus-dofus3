@@ -24,8 +24,8 @@ def any_msg(type_name, body=b""):
     return f_bytes(1, "type.ankama.com/" + type_name) + (f_bytes(2, body) if body else b"")
 
 def request(type_name, body=b"", req_id=-1):
-    """Client->server envelope: field 4 = {1: request id (-1 = no reply expected), 2: Any}."""
-    return f_bytes(4, f_varint(1, req_id) + f_bytes(2, any_msg(type_name, body)))
+    """Client->server envelope: field 2 = {1: request id (-1 = no reply expected), 2: Any} (field 4 before 3.8)."""
+    return f_bytes(2, f_varint(1, req_id) + f_bytes(2, any_msg(type_name, body)))
 
 def parse(b):
     out, i = [], 0

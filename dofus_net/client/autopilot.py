@@ -7,6 +7,7 @@ It also stops when a fight starts, when the character disconnects, after MAX_ATT
 
 Travel uses %APPDATA%/dofus_net/mapgraph.json (tools/index_maps.py): {map id: [top, bottom, left, right] neighbour ids}."""
 import collections, json, os, re, threading, time, unicodedata
+import login
 import challenges, dpln, notify, gamedata, gamedoors, gamejobs, gamemaps, gamequests, guide, guideorder, guidesteps, knowledge, questbook, store, tutorial
 
 GRAPH_PATH = os.path.join(os.path.dirname(store.PATH), "mapgraph.json")
@@ -520,7 +521,7 @@ class Autopilot:
                 self._guided_swept.add(tgt)
                 with self.s._lock: zaaps = [k for k, v in self.s.elements.items() if v.get("type") == 114]
                 if zaaps:
-                    try: self._act(f"Utiliser le zaap {zaaps[0]}", lambda: self.s._do_use(zaaps[0], until=lambda: True)); time.sleep(1.5); self.s._send("kiq")
+                    try: self._act(f"Utiliser le zaap {zaaps[0]}", lambda: self.s._do_use(zaaps[0], until=lambda: True)); time.sleep(1.5); self.s._send(login.KIQ)
                     except RuntimeError as e: self.say("warn", f"zaap : {e}"); return None, True
                     self._guided_zaaps.add(tgt); self.say("event", f"zaap de Brâkmar trouvé et utilisé (carte {tgt})"); self._guided_progress(n)
                 return None, True
@@ -545,7 +546,7 @@ class Autopilot:
             except RuntimeError as e: self.say("warn", f"zaap : {e}"); self._guided_fail[n] += 1
             else:
                 time.sleep(1.5)
-                try: self.s._send("kiq")      # close the zaap menu, as the client does
+                try: self.s._send(login.KIQ)      # close the zaap menu, as the client does
                 except RuntimeError: pass
                 self._guided_zaaps.add(tgt); self.say("event", f"zaap de la carte {tgt} utilisé")
             if self._guided_fail[n] >= 4: return self._guided_halt(st, "le zaap ne répond pas")
@@ -655,7 +656,7 @@ class Autopilot:
                 if zaaps:
                     self._guided_zaaps.add(self.s.map_id)
                     try:
-                        self._act(f"Utiliser le zaap {zaaps[0]}", lambda: self.s._do_use(zaaps[0], until=lambda: True)); time.sleep(1.5); self.s._send("kiq"); self.say("event", f"zaap de la carte {self.s.map_id} utilisé")
+                        self._act(f"Utiliser le zaap {zaaps[0]}", lambda: self.s._do_use(zaaps[0], until=lambda: True)); time.sleep(1.5); self.s._send(login.KIQ); self.say("event", f"zaap de la carte {self.s.map_id} utilisé")
                     except RuntimeError as e: self.say("warn", f"zaap : {e}")
                     return None, True
             left = [x for x in st["subareas"] if not any(norm(x) == norm(v) for v in visited) and x not in self._guided_given_up]
@@ -1472,7 +1473,7 @@ class Autopilot:
                     self.say("warn", f"utilisation impossible sur la carte {mid} : {e}"); continue
                 if ok or done(): self.say("info", "objectif accompli"); return True
                 if any(ts >= t0 and t == "hgq" for ts, t, _body in list(self.s.recent)):
-                    self.s._send("kiq"); self.say("info", "menu du zaap fermé après l'examen")
+                    self.s._send(login.KIQ); self.say("info", "menu du zaap fermé après l'examen")
             return done()
         if scan(maps): return True
         if travel_failed or not self._alive(): return False

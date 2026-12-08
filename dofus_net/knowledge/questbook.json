@@ -284,7 +284,7 @@
   },
   "1638": {
    "name": "Cryptologie",
-   "seen": 323,
+   "seen": 331,
    "steps": {
     "2258": {
      "name": "Cryptologie",
@@ -454,7 +454,7 @@
   },
   "1649": {
    "name": "Produits naturels",
-   "seen": 1261,
+   "seen": 1269,
    "steps": {
     "2269": {
      "name": "Produits naturels",
@@ -579,7 +579,7 @@
   },
   "1975": {
    "name": "Ça tombe à l'eau",
-   "seen": 1268,
+   "seen": 1276,
    "steps": {
     "2635": {
      "name": "Ça tombe à l'eau",
@@ -632,7 +632,7 @@
   },
   "1979": {
    "name": "Combat de rue",
-   "seen": 1227,
+   "seen": 1235,
    "steps": {
     "2613": {
      "name": "Combat de rue",
@@ -662,7 +662,7 @@
   },
   "1981": {
    "name": "Déjeuner à la fourchette",
-   "seen": 759,
+   "seen": 767,
    "steps": {
     "2615": {
      "name": "Déjeuner à la fourchette",
@@ -670,7 +670,8 @@
       "13781": "Ramener à Vaiguy : x2 Poire de Pissenlit",
       "13782": "Ramener à Vaiguy : x2 Poire de Rose",
       "13783": "Ramener à Vaiguy : x2 Poire de Tournesol",
-      "13784": "Ramener à Vaiguy : x2 Poire d'Épouvanteur"
+      "13784": "Ramener à Vaiguy : x2 Poire d'Épouvanteur",
+      "13785": "Vaincre la poupée champêtre"
      }
     }
    }
@@ -689,7 +690,7 @@
   },
   "1994": {
    "name": "Les deux font l'impair",
-   "seen": 7,
+   "seen": 15,
    "steps": {
     "2618": {
      "name": "Les deux font l'impair",
@@ -730,7 +731,7 @@
   },
   "2005": {
    "name": "Le tour du monde",
-   "seen": 40,
+   "seen": 48,
    "steps": {
     "2619": {
      "name": "Le tour du monde",
@@ -742,7 +743,7 @@
   },
   "2009": {
    "name": "Conseil de classe",
-   "seen": 101,
+   "seen": 109,
    "steps": {
     "2631": {
      "name": "Conseil de classe",

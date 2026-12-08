@@ -1,23 +1,22 @@
 """Fight engine (first version, from two captures of level-1 fights against single monsters).
 
-Flow observed (obfuscated names, see login.py):
-  attack a map group:  hms {2: group actor}  -> server loads the fight map (jow) -> client igk -> server jxi (placement) -> client jxj {1: 1} (ready)
-  my turn:             server jvi, jti, jvj {2: duration, 3: actor}, jte  -> I may play (jvj.3 == me)
-  actions:             jsr {1: spell id, 2: cell} (cast), jok {1: path keys, 2: fight map id} (move), jwo (end turn)
-  acknowledgements:    jsy {2: id, 3?, 4: actor} -> jst {2: id, 3: 1} for my actor and ids in ACK_IDS (animation finished);
+Flow observed (3.8.2.5 names and layouts in login.py; the constants keep their 3.7 names):
+  attack a map group:  hms {group actor} -> server loads the fight map (kpw {1: 1}, jow) -> client igk + kjt -> server jxi (placement) -> client jxj {1: 1} (ready)
+  my turn:             server jvj {7: actor}, ..., jte  -> I may play (jvj.7 == me)
+  actions:             cast (jsr), move (jok, as outside a fight), end of turn (jwo)
+  acknowledgements:    the end (jsy) of a sequence of my actor, except the lone stat bonuses -> jst (animation finished);
                        jug {2: actor} -> jtd {1: 1} (every sequence boundary, mine or the monsters')
-  end:                 jwp / jwh (results), then the exploration map is sent again (jow).
+  end:                 jwp (results), then the exploration map is sent again (jow).
 Movement in a fight is restricted to the 4 diagonal directions (a straight step is refused with jpc -7).
 The default engine is fightai.plan (spell effects, zones, resistances, positioning, kills; see that module); the simple engine (cast the first
 affordable spell that reaches the nearest enemy, else walk toward it) stays as the fallback when the planner cannot play a turn.
-The fight state is followed from the events: jsq actions 91..100 carry the damage ({37: {4: element, 5: target, 6: amount}}, source in 36) and 108 the
-heals ({39: {2: target, 4: amount}}), so the life of every fighter is exact. Summons and allies are told from the monsters by the master id of the
-fighter entry (3.4.10: 0 for a monster, the summoner for a summon)."""
+The fight state is followed from the events: jsq actions 91..100 carry the damage ({1: {4: amount, 5: target, 6: element}}, source in 9), 103 a death
+({6: {1: victim}}), 5 a slide ({12: {4: actor, 5: new cell}}). Heals (108) are not decoded in 3.8 yet. Summons and allies are told from the monsters
+by the master id of the fighter entry (3.2.6: 0 for a monster, the summoner for a summon)."""
 import threading, time
 import gamedata, gamemaps, fightai, challenges
 from wire import parse, f_bytes, f_varint, enc_varint
 
-ACK_IDS = {3, 7, 8, 10, 12, 13, 15, 16, 17, 23, 59}   # jsy ids the real client acknowledged for its own actor
 MAX_GROUP = 3
 TURN_TIMEOUT = 60
 FIGHT_TIMEOUT = 600
@@ -36,19 +35,19 @@ def _vi(body, num):
 
 
 def monster_group(entry):
-    """Map actor entry of a monster group -> [monster template ids] ([] if it is not a group). Group data: 3.1.5.6 with the
-    leader in field 4 and the others in repeated field 3, each carrying its template id in field 5."""
+    """Map actor entry of a monster group -> [monster template ids] ([] if it is not a group). Group data: 3.3.2.2, each monster carrying its
+    template id in field 5."""
     def sub(b, *path):
         try:
             for n in path: b = next(v for f, v in parse(b) if f == n and isinstance(v, bytes))
             return b
         except (StopIteration, ValueError, IndexError, TypeError): return None
-    g = sub(entry, 3, 1, 5, 6)
+    g = sub(entry, 3, 3, 2, 2)
     if g is None: return []
     out = []
     try:
         for f, v in parse(g):
-            if f in (3, 4) and isinstance(v, bytes):
+            if f in (1, 2) and isinstance(v, bytes):      # the leader in field 2, the others in repeated field 1
                 mid = _vi(v, 5)
                 if mid: out.append(mid)
     except (ValueError, IndexError): pass
@@ -83,7 +82,7 @@ class Fight:
 
     def reset(self):
         self.started, self.over, self.my_turn, self.cast_evt = (threading.Event() for _ in range(4))
-        self.jvj_me = False; self.dead = set(); self.casts = {}
+        self.jvj_me = False; self.dead = set(); self.casts = {}; self.seqs = []
         self.tpl, self.hp, self.pm, self.mutilated = {}, {}, {}, False; self.kite_focus = None      # fighter -> monster template / life / MP; Mutilation already cast this fight
         self.master, self.res, self.hp_max, self.my_hp, self.turn_no = {}, {}, {}, None, 0; self.mem.new_fight()
         self.focus = None; self.mp_spent = 0      # Focus challenge: the enemy being attacked; movement points spent in this turn
@@ -113,35 +112,41 @@ class Fight:
         if t == login.JXI: self.started.set()
         elif t in (login.JUO, login.JWJ):
             for f, v in parse(body):
-                if f == 1 and isinstance(v, bytes):
+                if f == 2 and isinstance(v, bytes):
                     try: s._register_actor(v); self._note_fighter(v)
                     except (ValueError, IndexError, KeyError): pass
-        elif t == login.JVJ: self.jvj_me = s64(_vi(body, 3)) == s.char_id
+        elif t == login.JVJ:
+            self.jvj_me = s64(_vi(body, 7)) == s.char_id; self.seqs = []
+            if self.jvj_me and _vi(body, 2) is not None: self.jvj_me = False; self.my_turn.set()      # {2: time already spent}: a turn resumed after a reconnection, no jte follows
         elif t == login.JTE:
             if self.jvj_me: self.jvj_me = False; self.my_turn.set()
         elif t == login.JUG: self._later(0.7, login.JTD, f_varint(1, 1))
+        elif t == login.JQH:      # a sequence opens; self.seqs holds, per open sequence, whether it contains another one
+            if self.seqs: self.seqs[-1] = True
+            self.seqs.append(False)
         elif t == login.JSY:
-            sid = _vi(body, 2)
-            if s64(_vi(body, 4)) == s.char_id and sid in ACK_IDS:
-                self._later(1.0 if _vi(body, 3) is None else 0.4, login.JST, f_varint(2, sid) + f_varint(3, 1))
-        elif t == "lof" and _vi(body, 2) == 170:      # lof {2: 170, 4: have, 4: need}: the cast was refused for lack of action points
-            args = [v.decode(errors="replace") for f, v in parse(body) if f == 4 and isinstance(v, bytes)]
+            kind, sid = _vi(body, 1), _vi(body, 2)
+            nested = self.seqs.pop() if self.seqs else True      # no opening left: it closes a sequence opened before the turn began
+            if s64(_vi(body, 3)) == s.char_id and (kind != 3 or sid == 3 or nested):      # the lone stat bonuses (kind 3) are not acknowledged
+                self._later(1.0 if kind is None else 0.4, login.JST, login.jst(sid))
+        elif t == login.LOF and _vi(body, 4) == 170:      # {4: 170, 3: have, 3: need}: the cast was refused for lack of action points
+            args = [v.decode(errors="replace") for f, v in parse(body) if f == 3 and isinstance(v, bytes)]
             if len(args) >= 2 and args[0].isdigit() and args[1].isdigit(): self.ap_err = (min(int(args[0]), int(args[1])), max(int(args[0]), int(args[1])), time.monotonic())      # the need is the bigger of the two
         elif t == login.JTK: self.cast_evt.set()
-        elif t == login.JSQ:   # jsq {22: action id, 3: {2: victim}} -- action 103 is a death (seen when the last cast killed the monster)
+        elif t == login.JSQ:   # {38: action id, 9: source}
             self.cast_evt.set()
             try: self._track_life(body)
             except (ValueError, IndexError, KeyError, TypeError): pass
-            if _vi(body, 22) == 5:   # slide / charge: {5: {1: actor, 2: previous cell, 3: new cell}} -- the monsters that charge end up next to us
-                sub = next((v for f, v in parse(body) if f == 5 and isinstance(v, bytes)), b"")
-                who, dest = s64(_vi(sub, 1)), _vi(sub, 3)
+            if _vi(body, 38) == 5:   # slide / charge: {12: {4: actor, 5: new cell}} -- the monsters that charge end up next to us
+                sub = next((v for f, v in parse(body) if f == 12 and isinstance(v, bytes)), b"")
+                who, dest = s64(_vi(sub, 4)), _vi(sub, 5)
                 if who is not None and dest is not None and 0 <= dest < 560:
                     with s._lock:
                         s.actors[who] = dest
                         if who == s.char_id: s.my_cell = dest
-            if _vi(body, 22) == 103:
-                sub = next((v for f, v in parse(body) if f == 3 and isinstance(v, bytes)), b"")
-                dead = s64(_vi(sub, 2))
+            if _vi(body, 38) == 103:
+                sub = next((v for f, v in parse(body) if f == 6 and isinstance(v, bytes)), b"")
+                dead = s64(_vi(sub, 1))
                 if dead == s.char_id: s.deaths = getattr(s, "deaths", 0) + 1; s.log("event", f"Combat : DÉFAITE, mon personnage est mort (défaite n°{s.deaths} de cette session)")
                 elif dead is not None:
                     self.dead.add(dead)
@@ -150,8 +155,8 @@ class Fight:
         elif t == login.JWP: self.over.set()
 
     def _note_fighter(self, entry):
-        """juo / jwj entry -> remember the monster template, life and movement points of a fighter (3.4.6.3.3 template; 3.4.7.4 = stats
-        [{2: stat id (absent = life), 3: {2: value}}]: Kardorim has 140 life and 4 MP, a chafer 54 life and 3 MP)."""
+        """juo / jwj entry -> remember the monster template, life and movement points of a fighter (3.2.9.1.3 template; 3.2.1.1 = stats
+        [{5: stat id (absent = life), 3: {1: value}}])."""
         def sub(b, *path):
             try:
                 for n in path: b = next(v for f, v in parse(b) if f == n and isinstance(v, bytes))
@@ -160,12 +165,12 @@ class Fight:
         try:
             aid = s64(_vi(entry, 1))
             if aid is None or aid == self.s.char_id: return
-            tpl = sub(entry, 3, 4, 6, 3); stats = sub(entry, 3, 4, 7)
+            tpl = sub(entry, 3, 2, 9, 1); stats = sub(entry, 3, 2, 1)
             if tpl: self.tpl[aid] = _vi(tpl, 3)
-            self.master[aid] = s64(_vi(sub(entry, 3, 4) or b"", 10)) or 0
+            self.master[aid] = s64(_vi(sub(entry, 3, 2) or b"", 6)) or 0
             for f, v in parse(stats or b""):
-                if f != 4 or not isinstance(v, bytes): continue
-                sid = _vi(v, 2) or 0; val = _vi(sub(v, 3) or b"", 2)
+                if f != 1 or not isinstance(v, bytes): continue
+                sid = _vi(v, 5) or 0; val = _vi(sub(v, 3) or b"", 1)
                 if val is None: continue
                 if sid == 0: self.hp[aid] = val; self.hp_max[aid] = val
                 elif sid == 23: self.pm[aid] = val
@@ -186,12 +191,12 @@ class Fight:
 
     def _track_life(self, body):
         """Follow the life of every fighter from the damage / heal events, and learn what the monsters do to me."""
-        act = _vi(body, 22); s = self.s
+        act = _vi(body, 38); s = self.s
         sub = lambda n: next((v for f, v in parse(body) if f == n and isinstance(v, bytes)), None)
         if act in fightai.DMG_ACTION or act in fightai.STEAL_ACTION:
-            ev = sub(37)
+            ev = sub(1)
             if ev is None: return
-            tgt, amount, src = s64(_vi(ev, 5)), _vi(ev, 6) or 0, s64(_vi(body, 36))
+            tgt, amount, src = s64(_vi(ev, 5)), _vi(ev, 4) or 0, s64(_vi(body, 9))
             if tgt == s.char_id:
                 if self.my_hp is not None: self.my_hp = max(0, self.my_hp - amount)
                 if src is not None and src != s.char_id and self._is_enemy(src):
@@ -202,16 +207,6 @@ class Fight:
                             seen = Fight.REACH_SEEN.setdefault(tpl, []); seen.append(dist(cells[src], s.my_cell)); del seen[:-8]
                             Fight.REACH[tpl] = min(8, sorted(seen, reverse=True)[1]) if len(seen) > 1 else 1
             elif tgt in self.hp: self.hp[tgt] -= amount
-        elif act == fightai.HEAL_ACTION:
-            ev = sub(39)
-            if ev is None: return
-            tgt, amount = s64(_vi(ev, 2)), _vi(ev, 4) or 0
-            if tgt == s.char_id:
-                if self.my_hp is not None: self.my_hp = min(self.my_hp + amount, self._my_hp_max() or self.my_hp + amount)
-            elif tgt in self.hp:
-                self.hp[tgt] = min(self.hp[tgt] + amount, self.hp_max.get(tgt, self.hp[tgt] + amount))
-                if self._is_enemy(tgt): self.mem.healed.add(tgt)      # a healer: anti-heal spells are worth casting on it
-
     def _my_hp_max(self): return self.s.stats.get(0)
 
     def _later(self, delay, name, body):
@@ -229,8 +224,8 @@ class Fight:
         s = self.s; say = lambda m: s.log("action", "Combat : " + m)
         if resume: say("reprise du combat en cours")
         else:
-            s._send(login.IGK); say("placement (igk)")   # jxi may already have arrived (it resets the state itself): do not reset here
-            if not self.started.wait(10): raise RuntimeError("le combat n'a pas démarré (pas de jxi)")
+            s._send(login.IGK); s._send(login.KJT, f_varint(1, s.map_id)); say("placement (igk)")   # jxi may already have arrived (it resets the state itself): do not reset here
+            if not self._wait_for(lambda: self.started.is_set(), 10): raise RuntimeError("le combat n'a pas démarré (pas de jxi)")      # re-read self.started: jxi arrives after igk and reset() replaces the events
             time.sleep(1.0)
             self._placement_challenges()
             s._send(login.JXJ, f_varint(1, 1)); say("prêt (jxj)")
@@ -313,7 +308,7 @@ class Fight:
         import login
         s = self.s
         s._moved.clear(); t0 = time.time(); keys = gamemaps.movement_keys(path)
-        s._send(login.JOK, f_bytes(1, b"".join(enc_varint(k) for k in keys)) + f_varint(2, s.map_id))
+        s._send(login.JOK, login.jok(b"".join(enc_varint(k) for k in keys), s.map_id))
         say(f"{why} : de {path[0]} à {path[-1]} ({len(path) - 1} case(s))")
         if not s._moved.wait(3):
             got = sorted({str(t) for ts, t, _b in s.recent if ts >= t0 and t not in ("knb", None)})
@@ -337,7 +332,7 @@ class Fight:
     def _cast(self, sp, cell, say, note=""):
         import login
         self.cast_evt.clear()
-        self.s._send(login.JSR, f_varint(1, sp["id"]) + f_varint(2, cell)); say(f"{sp['name']} sur la case {cell}{note}")
+        self.s._send(login.JSR, login.cast(sp["id"], cell)); say(f"{sp['name']} sur la case {cell}{note}")
         ok, _left = self._wait_cast(sp); self._score(sp["id"], ok)
         if ok: time.sleep(1.3)
         return ok
@@ -420,6 +415,8 @@ class Fight:
 
     def _placement_challenges(self):
         """Placement phase, just before the ready: set the bonus (XP / loot) and pick the challenge when the server offers a choice. Never raises."""
+        import login
+        if not login.GAME_ACTIONS_PORTED: return      # the challenge messages are not ported to 3.8
         s = self.s; st = self.chal; say = lambda m: s.log("action", m)
         ctx = self.ctx or challenges.Context(); ctx.n_enemies = len(self._enemy_cells()) or ctx.n_enemies
         res = {}
@@ -497,7 +494,7 @@ class Fight:
             if plan.casts:
                 sp, cell = plan.casts[0]; d = {"id": sp.id, "name": sp.name, "ap": sp.ap}
                 victim = next((a for a, c in self._enemy_cells().items() if c == cell), None)
-                self.cast_evt.clear(); s._send(login.JSR, f_varint(1, sp.id) + f_varint(2, cell)); say(f"IA : {sp.name} sur la case {cell}" + (f" (ennemi {victim}, vie {self.hp.get(victim)})" if victim else ""))
+                self.cast_evt.clear(); s._send(login.JSR, login.cast(sp.id, cell)); say(f"IA : {sp.name} sur la case {cell}" + (f" (ennemi {victim}, vie {self.hp.get(victim)})" if victim else ""))
                 ok, left = self._wait_cast(d)
                 if left is not None:      # the server's answer also corrected the cost of this spell (self.cost): use it for the rest of the turn
                     ap = left; sp.ap = d["ap"]; say(f"pas assez de PA pour « {sp.name} » : il m'en reste {ap}"); continue
@@ -547,7 +544,7 @@ class Fight:
                            and sp["min"] <= dist(me, enemies[a]) <= sp["max"] and los_clear(m, me, enemies[a])), None)
             if target:
                 tid, sp = target; tcell = enemies[tid]; self.cast_evt.clear()
-                s._send(login.JSR, f_varint(1, sp["id"]) + f_varint(2, tcell)); say(f"{sp['name']} sur la case {tcell}")
+                s._send(login.JSR, login.cast(sp["id"], tcell)); say(f"{sp['name']} sur la case {tcell}")
                 ok, ap_left = self._wait_cast(sp)
                 if ap_left is not None: ap = ap_left; say(f"pas assez de PA pour « {sp['name']} » : il m'en reste {ap}"); continue
                 if not ok:
@@ -568,7 +565,7 @@ class Fight:
                     if dist(c, tcell) <= max(1, rng - 2): break   # a margin: stop a bit inside the range so that the line of sight is likelier
                 if steps:
                     walk = [me] + steps; s._moved.clear(); t0 = time.time(); keys = gamemaps.movement_keys(walk)
-                    s._send(login.JOK, f_bytes(1, b"".join(enc_varint(k) for k in keys)) + f_varint(2, s.map_id))
+                    s._send(login.JOK, login.jok(b"".join(enc_varint(k) for k in keys), s.map_id))
                     say(f"déplacement de {len(steps)} case(s) vers {tid} : de {me} à {steps[-1]}")
                     if not s._moved.wait(3):
                         got = sorted({str(t) for ts, t, _b in s.recent if ts >= t0 and t not in ("knb", None)})
@@ -578,7 +575,7 @@ class Fight:
             blind = next(((a, sp) for a in order for sp in usable if (a, sp["id"]) not in skipped and sp["min"] <= dist(me, enemies[a]) <= sp["max"]), None)
             if blind:
                 tid, sp = blind; self.cast_evt.clear()
-                s._send(login.JSR, f_varint(1, sp["id"]) + f_varint(2, enemies[tid])); say(f"{sp['name']} sur la case {enemies[tid]} (sans ligne de vue estimée)")
+                s._send(login.JSR, login.cast(sp["id"], enemies[tid])); say(f"{sp['name']} sur la case {enemies[tid]} (sans ligne de vue estimée)")
                 ok, ap_left = self._wait_cast(sp)
                 if ap_left is not None: ap = ap_left; continue
                 if not ok: skipped.add((tid, sp["id"])); self._score(sp["id"], False); continue

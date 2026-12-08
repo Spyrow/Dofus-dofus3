@@ -81,9 +81,9 @@ QUEST_SKILL_TYPE = 184      # the "examine" skill a quest adds to an element (th
 
 
 def _skill(entry):
-    """Skill {1: id, 3: type} of an element entry (jnj field 7 / itx field 1). An element can carry several (a quest-only one next to its
+    """Skill {4: id, 3: type} (3.8) of an element entry (jnj field 9, enabled skills in field 2). An element can carry several (a quest-only one next to its
     normal one): the quest skill wins, else the last one, as before."""
-    skills = [dict(parse(x)) for f, x in parse(entry) if f == 5 and isinstance(x, bytes)]
+    skills = [dict(parse(x)) for f, x in parse(entry) if f == 2 and isinstance(x, bytes)]
     return next((s for s in skills if s.get(3) == QUEST_SKILL_TYPE), skills[-1] if skills else {})
 
 
@@ -101,14 +101,14 @@ def elements(jnj_body):
     "cell": None}}. The element's cell is NOT in this message (field 5.2 is not a cell)."""
     out = {}
     for f, v in parse(jnj_body):
-        if f != 7 or not isinstance(v, bytes): continue
-        e = dict(parse(v)); five = _skill(v)
-        model = e.get(4) if isinstance(e.get(4), int) and e.get(4) < 1 << 40 else None
-        if isinstance(e.get(6), int): out[e[6]] = {"skill": five.get(1), "interactive": model, "type": five.get(3), "cell": None}
-    for f, v in parse(jnj_body):          # field 2: the resources of the map with their real cell {3: element id, 4: cell} (doors and workshops are not listed)
-        if f == 2 and isinstance(v, bytes):
+        if f != 9 or not isinstance(v, bytes): continue
+        e = dict(parse(v)); skill = _skill(v)
+        model = e.get(6) if isinstance(e.get(6), int) and e.get(6) < 1 << 40 else None      # -1 (unsigned on the wire) = none
+        if isinstance(e.get(5), int): out[e[5]] = {"skill": skill.get(4), "interactive": model, "type": skill.get(3), "cell": None}
+    for f, v in parse(jnj_body):          # field 8: the resources of the map with their real cell {4: element id, 2: cell} (doors and workshops are not listed)
+        if f == 8 and isinstance(v, bytes):
             e = dict(parse(v))
-            if isinstance(e.get(3), int) and isinstance(e.get(4), int) and e[3] in out and 0 <= e[4] < 560: out[e[3]]["cell"] = e[4]
+            if isinstance(e.get(4), int) and isinstance(e.get(2), int) and e[4] in out and 0 <= e[2] < 560: out[e[4]]["cell"] = e[2]
     return out
 
 

@@ -5,6 +5,22 @@ Passage 3.7.12.12 -> 3.7.13.17 (capture du 2026-11-03) : seule la version envoy�
 Trame : varint de longueur + protobuf ; client→serveur `{4: {1: id requête (-1 = pas de réponse), 2: Any}}`, serveur→client `{3: {1: Any}}`,
 `Any = {1: "type.ankama.com/<nom>", 2: corps}`.
 
+## Passage en 3.8.2.5 (captures du 2026-12-08 : `connect_scan.pcapng` = connexion, `game_3.8.2.5.pcapng` = en jeu)
+**Portés : connexion, déplacements, dialogues, quêtes, éléments interactifs, combats et reprise d'un combat.**
+Après chaque mise à jour du jeu, relancer `tools/export_gamedata.py` (sans les effets des sorts, l'IA de combat ne lance rien). Le reste (`login.SENDABLE` / `login.HANDLED` listent ce qui est actif) et les sections plus bas décrivent la 3.7.
+L'enveloppe client est maintenant `{2: {1: id requête, 2: Any}}` (champ 4 en 3.7), et l'ordre des champs de nombreux messages a changé.
+- Connexion (vérifiée en jeu, 90 s) : `ksq{1: "fr", 3: ticket}` -> `ktm, mkm` -> `kxf` -> `ktp` (DH, id 2) -> `kyd {1: {1: id perso, 2: {1: niveau, 2: nom, 5: {6: classe}}}}`, `jxw` -> `kyn{1: id}`
+  -> `maf` -> `lto{1:1}` -> `jcw` -> `kqq kqd kqv kqy kql jjh{1:3} jjh jgm kpf kio` -> `jrx{1: carte}`, `lty` -> `lvi` ; `kpx{1: carte}` + `jsq{1: carte}` ; keep-alive `ksp{2:1}` -> `ksz`.
+- Déplacement (vérifié en jeu) : `jsr{2: carte, 3: chemin}` -> `jsc{3: acteur, 6: cases}`, fin `jsn`, bord `jsx{2: carte voisine}` -> `jrx`.
+- Contenu de carte `jrj` : `14` acteurs (`{1: id, 2: {4: case, 2: direction}}`, modèle de PNJ en `3.3.9.5`), `9` éléments (`{5: id, 6: modèle, 2: [{3: type, 4: compétence}]}`, `3` = compétences désactivées), `8` ressources (`{4: élément, 2: case, 1: état}`) ; arrivée d'un acteur `jsh{1: entrée}`.
+- Dialogue (ouverture vérifiée en jeu) : `ipe{1: acteur, 3: carte, 4: 3}` -> `iow{2: carte, 3: acteur}` + `ipd{1: [{3: réplique}], 2: message}` ; réponse `ipq{1: id}` ; fin `knq` ; fermer `knk`.
+- Quêtes : `idx{1: terminées, 4: actives}`, `idn{1: {1: quête, 2: {3: étape, 1: [{3: objectif, 2: en cours}]}}}`, changement `iej{1: quête}` -> `iec{1: -1, 2: quête}` + `iey{1: quête}`.
+- Élément interactif (capture seulement) : `ixg{1: élément, 3: compétence}`.
+- Combat (captures `combat_3.8.2.5.pcapng`) : attaque `hpx{1: groupe}` -> `kpw{1:1}`, `jrx` (carte de combat) -> `ikb` + `kpx` -> `kdg` -> prêt `kct{1:1}` ; mon tour `jza{7: acteur}` puis `jzw` ;
+  sort `jtw{2: case, 3: sort}`, fin de tour `kax`, acquittements `jxx{1:1, 2: séquence}` et `jyg{1:1}` ; actions `jwy{38: action, 9: source}` (dégâts `1`, mort 103 `6`, glissade 5 `12`) ; fin `jyd`.
+- Reprise en combat (`reprise_3.8.2.5.pcapng`) : pas de `mkm` (le client envoie `kxf` seul), `kyd` -> `kxa` -> `ktp`, `kyn`, `kwx` -> fin de chargement `lwj` -> requêtes « monde chargé » + `lto` -> `ikb` + `kpx` ; sorts dans `jzj`.
+- Pas encore porté : soins reçus en combat (action 108), défis, récolte, métiers, banque, hôtel de vente, inventaire, répartition des points, succès, création de personnage.
+
 ## Connexion (implémentée dans `client/login.py`)
 1. Serveur de connexion `dofus2-co-production:5555`, protobuf nu : jeton de jeu + hash Shield (sha256 majuscules) + version -> compte ;
    sélection du serveur (id 291) -> ticket de 32 car. + hôte du serveur de jeu.

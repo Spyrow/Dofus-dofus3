@@ -1,10 +1,11 @@
 """Quest and dialog messages (names are obfuscated and rotate every build: see login.py constants).
 
-  ICA  quests at login {5: [{1: 1, 2: quest id}] completed, 6: [quest state] active}
-  ICJ  quest state {1: {1: quest id, 3: {1: step id, 3: [{1: 1 = objective in progress (absent = done), 4: objective id}]}}}
+  Layouts of 3.8.2.5:
+  ICA  quests at login {1: [{1: quest id, 2: count}] completed, 4: [quest state] active}
+  ICJ  quest state {1: {1: quest id, 2: {3: step id, 1: [{2: 1 = objective in progress (absent = done), 3: objective id}]}}}
   IBG  objective done {1: objective id, 2: quest id}        ICB  quest changed {1: quest id}
-  ILX  dialog opened {3: map id, 5: actor id}   ILF  dialog step {1: [{1: reply id}], 3: NPC message id}   KIS  dialog closed
-  An NPC actor (negative id) carries its template id at 3.1.4.7 of its map entry. Texts: gamedata.quest_data (questdata.json).
+  ILX  dialog opened {2: map id, 3: actor id}   ILF  dialog step {1: [{3: reply id}], 2: NPC message id}   KIS  dialog closed
+  An NPC actor (negative id) carries its template id at 3.3.9.5 of its map entry. Texts: gamedata.quest_data (questdata.json).
 """
 import gamedata
 from wire import parse
@@ -26,18 +27,18 @@ def _int(body, num):
 
 
 def npc_template(entry):
-    """Map actor entry -> NPC template id (3.1.4.7) or None."""
-    sub = _sub(entry, 3, 1, 4)
-    return _int(sub, 7) if sub is not None else None
+    """Map actor entry -> NPC template id (3.3.9.5) or None."""
+    sub = _sub(entry, 3, 3, 9)
+    return _int(sub, 5) if sub is not None else None
 
 
 def finished_quests(body):
-    """ICA body -> set of the quest ids already completed ({5: [{1: 1, 2: quest id}]})."""
+    """ICA body -> set of the quest ids already completed ({1: [{1: quest id}]})."""
     out = set()
     try:
         for f, v in parse(body):
-            if f == 5 and isinstance(v, bytes):
-                q = _int(v, 2)
+            if f == 1 and isinstance(v, bytes):
+                q = _int(v, 1)
                 if q is not None: out.add(q)
     except (ValueError, IndexError): pass
     return out
@@ -47,18 +48,18 @@ def quest_state(body):
     """ICJ body or one ICA 'active' entry -> (quest id, step id, {objective id: in progress}) or None."""
     q = _sub(body, 1) if _int(body, 1) is None else body
     if q is None: return None
-    qid = _int(q, 1); st = _sub(q, 3)
+    qid = _int(q, 1); st = _sub(q, 2)
     if qid is None or st is None: return None
     objs = {}
     for f, v in parse(st):
-        if f == 3 and isinstance(v, bytes): objs[_int(v, 4)] = bool(_int(v, 1))
-    return qid, _int(st, 1), objs
+        if f == 1 and isinstance(v, bytes): objs[_int(v, 3)] = bool(_int(v, 2))
+    return qid, _int(st, 3), objs
 
 
 def active_quests(ica_body):
     out = []
     for f, v in parse(ica_body):
-        if f == 6 and isinstance(v, bytes):
+        if f == 4 and isinstance(v, bytes):
             q = quest_state(v)
             if q: out.append(q)
     return out
@@ -69,9 +70,9 @@ def dialog_step(body):
     replies = []
     for f, v in parse(body):
         if f == 1 and isinstance(v, bytes):
-            r = _int(v, 1)
+            r = _int(v, 3)
             if r is not None: replies.append(r)
-    return _int(body, 3), replies
+    return _int(body, 2), replies
 
 
 def objective_text(oid):
