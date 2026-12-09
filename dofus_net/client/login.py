@@ -53,6 +53,7 @@ ITX = "3.7:itx"   # an interactive element's skills changed: a quest adds an "ex
 IBG = "3.7:ibg"   # objective done (the quest state that follows still updates the objectives)
 # requests the real client sends once the character is selected; kpf = world loaded, the server then pushes the map
 LOK, LPJ = "lty", "lvi"   # the server's time-sync ({1: 60, 2: server time ms}) / the real client's empty answer, sent after the one that follows kpf; unanswered, the server repeats it every 5 s and hangs up after ~7 min
+LTP, LTX = "ltp", "ltx"   # 3.8: the server asks (empty), the real client answers {1: number} within 50 ms (200, 400 and 147 seen in captures, meaning unknown)
 READY = [("kqq", b""), ("kqd", b""), ("kqv", b""), ("kqy", b""), ("kql", b""),
          ("jjh", f_varint(1, 3)), ("jjh", b""), ("jgm", b""), ("kpf", b""), ("kio", b"")]
 
@@ -138,6 +139,9 @@ def game_step(ticket, host, enter=False, idle=15, collect=None, quiet=False, ent
         if t == LOK and world_loaded:
             c.send(request(LPJ)); lpj_sent += 1
             log("action", f"→ {LPJ} (réponse au {LOK} n° {lpj_sent}, connexion ouverte depuis {time.time() - t0:.0f} s)")
+        if t == LTP:
+            c.send(request(LTX, f_varint(1, 200)))
+            log("action", f"→ {LTX} (réponse au {LTP}, connexion ouverte depuis {time.time() - t0:.0f} s)")
         if t == MAF and enter: c.send(request(LNT, f_varint(1, 1))); log("action", f"→ {LNT}")
         if enter_map and enter and (t == IZN or (t == LWJ and in_fight_login and not world_loaded)):
             for name, b in READY: c.send(request(name, b))
